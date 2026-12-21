@@ -47,7 +47,7 @@
   "nom": "relecteur-migrations",
   "description": "Relit les migrations SQL avant une fusion.",
   "acces": "lecture",
-  "instructions": "Rôle, étapes, limites et format de sortie.",
+  "instructions": "Rôle, étapes, réussite, limites et format de sortie.",
   "sources": ["db/migrations", "docs/schema.md"],
   "commandes": [],
   "essai": { "etat": "non_fait" }

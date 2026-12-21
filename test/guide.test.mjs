@@ -135,11 +135,47 @@ test('les dossiers supprimables sans question sont ceux du code', () => {
 
 test('les règles qui protègent l’utilisateur sont dans les textes', () => {
   const regle = (nom) => partie(doc('SKILL.md'), 'Règles permanentes').split('\n').find((l) => l.startsWith(`- **${nom}.**`)) ?? '';
-  assert.match(regle('Accord'), /`KIT appliquer`.*après.*brouillon/);
-  assert.match(regle('Refus'), /arrête.*autre.*references\/garde-fous\.md/);
-  assert.match(regle('Protection'), /(jamais|avant).*approuv/);
+  // Le sens compte autant que les mots : une règle retournée doit échouer.
+  assert.match(regle('Accord'), /\bNe [^.]*`KIT appliquer`[^.]*qu'après un (oui|accord)[^.]*brouillon/);
+  assert.match(regle('Refus'), /arrête.*N'essaie ni.*autre.*references\/garde-fous\.md/);
+  assert.match(regle('Protection'), /\b(Ne|N')[^.]*\bjamais\b[^.]*protégé[^.]*(?<!même )avant[^.]*approuv/);
   const refus = partie(doc('references/garde-fous.md'), 'Après un refus');
   for (const attendu of [/^1\. .*[Aa]rrête/m, /^2\. .*[Ee]xplique/m, /^3\. .*[^]*terminal/m]) assert.match(refus, attendu);
+});
+
+test('un « oui » pour un agent suppose d’avoir montré les autres changements', () => {
+  const texte = partie(doc('references/agents.md'), '7. Montrer et appliquer');
+  const avant = texte.slice(0, texte.indexOf('`KIT appliquer'));
+  assert.match(avant, /^- .*autre fichier/m);
+  assert.match(avant, /garde-fous.*ATTENTION/);
+});
+
+test('la réparation va jusqu’au bout, avec et sans conflit', () => {
+  const blocs = [...partie(doc('references/garde-fous.md'), 'Après un refus').matchAll(/```\n([^]*?)\n```/g)].map((m) => m[1].split('\n').map((l) => l.replace(/^.*agentkit\.mjs" /, '')));
+  assert.equal(blocs.length, 2);
+  assert.deepEqual(blocs[0].map((l) => l.split(' ')[0]), ['verifier', 'brouillon', 'appliquer']);
+  assert.deepEqual(blocs[1].map((l) => l.split(' ')[0]), ['brouillon', 'appliquer']);
+  for (const l of blocs[1]) assert.match(l, /--remplacer /);
+  for (const b of blocs) assert.match(b.at(-1), /--code /);
+});
+
+test('des réponses différentes pour deux fichiers d’une même règle : le fichier bloqué le reste', () => {
+  const [api, batch] = ['api/src/application-local.yml', 'batch/src/application-local.yml'];
+  const texte = doc('references/garde-fous.md'); const debut = texte.indexOf('### Fichiers de mots de passe');
+  const etapes = texte.slice(debut, texte.indexOf('\n### ', debut + 1));
+  assert.match(etapes, /tous les fichiers/); assert.match(etapes, /d'abord[^.]*une règle par fichier[^.]*chemin exact/);
+
+  const r = projet({ 'package.json': '{}', [api]: 'x: faux', [batch]: 'x: faux' }); init(r, TOUS);
+  const f = path.join(r, '.agentkit/config.json'); const c = JSON.parse(fs.readFileSync(f, 'utf8'));
+  assert.deepEqual(c.gardeFous.chemins, [{ motif: '**/application-local.*', niveau: 'bloquer' }], 'une règle pour les deux fichiers');
+  const niveau = (chemin) => decider({ type: 'lire', chemin }, politiqueActive(chargerConfig(r)), r, 'claude').niveau;
+  const regler = (chemins, secretsIgnores) => fs.writeFileSync(f, JSON.stringify({ ...c, secretsIgnores, gardeFous: { ...c.gardeFous, chemins } }));
+
+  const exactes = [api, batch].map((motif) => ({ motif, niveau: 'bloquer' }));
+  regler(exactes, []); assert.deepEqual([api, batch].map(niveau), ['bloquer', 'bloquer']);
+  regler(exactes.slice(1), [api]); assert.deepEqual([api, batch].map(niveau), ['autoriser', 'bloquer']);
+  regler([{ motif: api, niveau: 'demander' }, exactes[1]], []); assert.deepEqual([api, batch].map(niveau), ['demander', 'bloquer']);
+  regler([], [api]); assert.equal(niveau(batch), 'autoriser', 'sans séparer la règle, le second fichier serait lisible');
 });
 
 test('un essai refusé reste non_fait et n’empêche pas de créer l’agent', () => {
@@ -166,4 +202,5 @@ test('les exemples de config.md sont acceptés tels quels', () => {
   const { erreurs, alertes } = planifier(r).agents;
   assert.deepEqual(erreurs, []);
   assert.deepEqual(alertes, [`Agent ${agent.nom} : essai non fait`]);
+  assert.match(agent.instructions, /réussite/i);
 });

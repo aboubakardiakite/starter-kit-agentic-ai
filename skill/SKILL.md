@@ -23,7 +23,7 @@ Si `.agentkit/config.json` existe déjà, va à « Mettre à jour ».
 1. **IA utilisées.** Demande : « Quelles IA utilises-tu sur ce projet : Claude Code, Copilot, Codex ? », en précisant laquelle tu es. Attends la réponse.
 2. **Scan.** `KIT scan`, puis `KIT init --outils <liste>` (ex. `claude,codex`), qui n'écrit que dans `.agentkit/`. Lis le README et quelques fichiers clés. Si `fichiersIA` n'est pas vide, lis ces instructions : ne répète pas ce qu'elles disent et signale leurs contradictions.
 3. **Questions.** Lis `references/garde-fous.md`, puis envoie un seul message, en trois blocs au plus :
-   - les protections de `init` en tableau (protection, niveau proposé, exemple), avec une ligne par fichier de mots de passe bloqué. Demande : « Ça te va, ou tu veux changer un niveau ? ». Si Codex est choisi, dis qu'il ne sait pas demander : il bloque ce qui est à « demander » ;
+   - les protections de `init` en tableau (protection, niveau proposé, exemple), avec une ligne par règle sur des fichiers de mots de passe, qui cite tous les fichiers couverts. Demande : « Ça te va, ou tu veux changer un niveau ? ». Si Codex est choisi, dis qu'il ne sait pas demander : il bloque ce qui est à « demander » ;
    - les commandes trouvées. Demande lesquelles valider et lesquelles essayer, en ne proposant à l'essai que celles sans danger (test, lint, build) ;
    - 3 questions au plus sur ce que le code ne dit pas (pièges, décisions, zones à ne pas toucher), avec ta supposition et le fichier dont elle vient.
 4. **Configuration.** Attends la réponse, puis mets à jour `.agentkit/config.json` (format : `references/config.md`), sans y mettre ce qu'un agent voit en lisant le code.
@@ -45,6 +45,6 @@ Lis `references/agents.md` et suis ses 7 étapes. Sans `.agentkit/config.json`, 
 2. Si `init` propose des garde-fous ou signale des familles absentes, ou si `.agentkit/politique.json` n'existe pas alors que `gardeFous` n'a que les niveaux proposés, personne n'a encore choisi : reprends à l'étape 3. Sinon, fais le changement demandé dans la configuration et reprends à l'étape 5. Pour des garde-fous, lis d'abord `references/garde-fous.md`.
 3. Si une IA n'a pas encore été approuvée sur cette machine, refais l'étape 7 : les garde-fous d'un projet cloné n'agissent pas avant.
 4. Un CONFLIT est un fichier que le kit veut remplacer et qui a été écrit ou modifié à la main. Rien n'est appliqué tant qu'il reste. Montre la différence, puis :
-   - pour garder un changement fait dans un agent, reporte-le dans `.agentkit/agents/<nom>.json`. Si ce fichier existait avant le kit, donne plutôt un autre nom à ton agent ;
+   - pour garder un changement fait dans un agent, reporte-le dans `.agentkit/agents/<nom>.json` : description, accès, instructions, sources ou commandes. Un autre réglage, comme `model`, ne peut pas être gardé : dis-le. Si ce fichier existait avant le kit, donne plutôt un autre nom à ton agent ;
    - dans `.agentkit/garde/`, `.agentkit/politique.json` ou `.github/hooks/agentkit.json`, dis que la version modifiée ne peut pas être gardée. Un niveau se change dans `config.json` ;
    - avec son accord pour effacer ces versions, lance `KIT brouillon --remplacer <a>,<b>`, montre-le, puis après un oui `KIT appliquer --code <code> --remplacer <a>,<b>`, avec la même liste.

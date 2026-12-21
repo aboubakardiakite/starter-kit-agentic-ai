@@ -27,10 +27,11 @@ Explique les niveaux avec le tableau :
 Si l'utilisateur baisse un niveau, dis le risque en une phrase, puis applique son choix. Pour une consigne sans contrôle (« ne renomme pas les tables »), ajoute une entrée à `regles`.
 
 ### Fichiers de mots de passe
-À la création de la configuration, `init` ajoute à `gardeFous.chemins` une règle « bloquer » pour les fichiers comme `application-local.yml` ou `settings.xml`, trouvés par leur nom (`sensibles` du scan). Ajoute au tableau une ligne par fichier, « Lire ou modifier <fichier> : bloquer ». Selon la réponse :
+À la création de la configuration, `init` ajoute à `gardeFous.chemins` une règle « bloquer » pour les fichiers comme `application-local.yml` ou `settings.xml`, trouvés par leur nom (`sensibles` du scan). Une règle couvre tous les fichiers qui correspondent à son motif : ajoute au tableau une ligne par règle, « Lire ou modifier <fichiers couverts> : bloquer ». Selon la réponse :
 - « bloquer » : garde la règle.
 - « demander » : change le niveau de la règle.
-- « autoriser » : retire la règle et ajoute ces fichiers à `secretsIgnores`, sinon ils sont signalés à chaque `init`.
+- « autoriser » : retire la règle et ajoute tous ses fichiers à `secretsIgnores`, sinon ils sont signalés à chaque `init`.
+- réponse différente selon le fichier : remplace d'abord la règle par une règle par fichier, avec son chemin exact et le niveau `bloquer`. Change ou retire ensuite seulement celles que l'utilisateur a nommées. Sans cela, tous les fichiers du motif deviendraient lisibles, sans alerte.
 
 ### Outils MCP
 Le nom d'un outil ne prouve pas qu'il est sans effet : tout outil MCP demande donc une confirmation, sauf ceux de `gardeFous.mcpLecture`.
@@ -42,7 +43,7 @@ Dans Codex, un outil MCP non déclaré est inutilisable. `parOutil: { "codex": {
 
 ### Ce qui passe sans question
 - Supprimer `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `.next` ou `__pycache__`, si le projet est un dépôt Git et que le dossier y est ignoré par une ligne simple de `.gitignore`.
-- Lire un modèle comme `.env.example`, ou le copier vers un `.env` qui n'existe pas encore (`cp .env.example .env`). Écrire un `.env` autrement est bloqué.
+- Lire un modèle comme `.env.example`, ou le copier vers un `.env` qui n'existe pas encore (`cp .env.example .env`). Écrire ou modifier un `.env` avec un éditeur ou une redirection est bloqué.
 - `git commit`, les tests, les builds. Pour `npm run <script>` et les scripts shell du projet, c'est le contenu du script qui est jugé.
 
 ## Activer et essayer

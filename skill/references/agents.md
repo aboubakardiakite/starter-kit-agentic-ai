@@ -70,7 +70,7 @@ Relis chaque affirmation du résultat dans les fichiers. L'essai est réussi si 
 
 Demande : « Est-ce que je crée cet agent ? ». S'il y a d'autres changements, nomme-les dans la question : « … et est-ce que je passe aussi `push` à autoriser ? ». Si l'utilisateur en refuse un, retire-le de la configuration et refais le brouillon.
 
-Après un oui, `KIT appliquer --code <code>` puis `KIT verifier`. Termine par une phrase prête à copier : « Utilise l'agent <nom> pour <cas> ». Claude Code surveille `.claude/agents/` pendant la session ; la documentation de Copilot et de Codex ne le dit pas. Si l'agent n'apparaît pas, fais rouvrir l'IA.
+Après un oui, `KIT appliquer --code <code>` puis `KIT verifier`. Termine par une phrase prête à copier : « Utilise l'agent <nom> pour <cas> ». Claude Code surveille `.claude/agents/` pendant la session ; ce n'est pas vérifié pour Copilot et Codex. Si l'agent n'apparaît pas, fais rouvrir l'IA.
 
 ## Exemple complet
 Dans ce projet, l'IA a lu les dernières migrations et la documentation du schéma. Pour chaque convention vue plusieurs fois, elle cite le fichier qui la montre le mieux. L'accès `lecture` suffit, car l'agent rend un avis.
