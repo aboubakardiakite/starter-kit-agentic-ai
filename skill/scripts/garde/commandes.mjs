@@ -470,7 +470,8 @@ class Lecteur {
 const INCONNU = { texte: '', script: '', sur: false };
 const TERMINAL = { genre: 'terminal' }; const FICHIER = { genre: 'fichier' }; const INCONNUE = { genre: 'inconnue' };
 const joindre = (mots) => ({ texte: mots.map((m) => m.texte).join(' '), script: mots.map((m) => m.script).join(' '), sur: !mots.some((m) => m.variable) });
-const nomDe = (mot) => (mot.sous.length ? mot.texte : (mot.texte.split(/[\\/]/).at(-1).replace(/\.exe$/i, '') || mot.texte));
+// "$(pwd)/mvnw" : le dernier segment suffit s'il est écrit en clair.
+const nomDe = (mot) => (mot.sous.length ? /[\\/]([\w.@+-]+)$/.exec(mot.script)?.[1].replace(/\.exe$/i, '') || mot.texte : (mot.texte.split(/[\\/]/).at(-1).replace(/\.exe$/i, '') || mot.texte));
 
 class Interprete {
   constructor(etat) { this.etat = etat; this.vers = [TERMINAL]; } // vers : où va la sortie des commandes en cours

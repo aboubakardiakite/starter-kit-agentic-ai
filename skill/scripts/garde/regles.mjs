@@ -4,7 +4,7 @@ import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
 import { developper, dossierRegenerable, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
-import { creerValeurs, definitions, effetsProprietes, outilJava, remplacerObjectifs } from './java.mjs';
+import { creerValeurs, definitions, effetsProprietes, motsMavenArgs, nomsTransmis, outilJava, remplacerObjectifs } from './java.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lanceurJava, lireScript, resoudreDossiers } from './lanceurs.mjs';
@@ -72,6 +72,7 @@ const plier = process.platform === 'linux' ? (x) => x : (x) => x.toLowerCase(); 
  * inconnu : le dossier courant peut aussi être ailleurs ; distant : conteneur ou autre machine ; machine : autre machine seulement ;
  * scripts, lanceurs : profondeur ; parametres : arguments reçus par le script jugé ;
  * find : points de départ du dernier find, que `{}` représente ;
+ * valeurs : valeurs connues des variables, voir creerValeurs() ;
  * litteral : chemin donné par un outil, lu sans les règles du shell (variables, motifs, « ~ »).
  */
 class Juge {
@@ -83,7 +84,7 @@ class Juge {
     this.verdict = { niveau: 'autoriser', famille: null, raison: '' };
     this.lanceur = false; // vrai pendant l'examen du contenu de mvnw ou gradlew
     this.secondaire = false; // vrai pendant l'examen depuis un dossier qui n'est pas le principal
-    this.scripts = new Set(); this.ecrits = new Set(); this.paquets = new Map(); this.espaces = new Map(); this.fichiers = new Set(); this.regenerables = new Map(); this.liens = new Map();
+    this.scripts = new Map(); this.ecrits = new Set(); this.paquets = new Map(); this.espaces = new Map(); this.fichiers = new Set(); this.regenerables = new Map(); this.liens = new Map();
     this.appels = 0; this.budget = { lectures: LECTURES_MAX, caracteres: CARACTERES_MAX, comparaisons: COMPARAISONS_MAX, deplacements: DEPLACEMENTS_MAX };
   }
 
@@ -230,10 +231,9 @@ class Juge {
     if (douteux) this.douter(textesDouteux(texte, resultat, suivre, ctx.parametres));
     if (ouvreListeSecrete(appels, suivre)) this.douter({ general: '', secrets: '.env' });
     const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, programmes: null, texte, suivre, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
-    const definies = definitions(appels, resultat.horsAppels); interne.valeurs = creerValeurs(texte, definies);
+    const definies = definitions(appels, resultat.horsAppels); interne.valeurs = creerValeurs(texte, definies, nomsTransmis(appels), ctx.valeurs);
     for (const [famille, quoi] of effetsProprietes(definies)) this.signaler(famille, quoi);
-    // Maven lit MAVEN_ARGS comme des arguments.
-    for (const d of definies) if (d.startsWith('MAVEN_ARGS=')) this.jugerProgramme('mvn', d.slice('MAVEN_ARGS='.length).split(/\s+/).filter((m) => m && !/^\$\{?MAVEN_ARGS\}?$/.test(m)), { entree: '', redirections: [] }, interne);
+    for (const d of definies) if (d.startsWith('MAVEN_ARGS=')) this.jugerProgramme('mvn', motsMavenArgs(d.slice('MAVEN_ARGS='.length)), { entree: '', redirections: [] }, interne);
     for (const appel of appels) {
       if (this.verdict.niveau === 'bloquer') return interne; // rien de plus strict à trouver
       this.appels += 1;

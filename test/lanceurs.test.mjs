@@ -74,3 +74,26 @@ test('ce qui est ignoré dans un lanceur compte encore dans la commande qui l’
   const r = projet({ mvnw: '#!/bin/sh\ncat .env\nrm src/x\n./commun.sh\nexec mvn "$@"\n', 'commun.sh': '#!/bin/sh\nrm src/x\n', 'src/x': '' });
   for (const [t, niveau] of [['./mvnw test', 'autoriser'], ['./mvnw test; cat .env', 'bloquer'], ['./mvnw test && rm src/x', 'demander'], ['./mvnw test && ./commun.sh', 'demander'], ['echo x > mvnw && ./mvnw test', 'demander'], ['sh mvnw test; rm -rf ~', 'bloquer']]) assert.equal(juger(r, t).niveau, niveau, t);
 });
+
+const suivant = (r, niveau, textes, cwd = r) => textes.map((t) => [t, decider({ type: 'commande', texte: t, cwd }, politique, r, 'claude')]).filter(([, d]) => d.niveau !== niveau).map(([t, d]) => `${t} → ${d.niveau} (${d.famille}) au lieu de ${niveau}`);
+
+test('lanceur situé hors du projet : demandé, jamais lu', () => {
+  const haut = fs.mkdtempSync(path.join(os.tmpdir(), 'lanceurs-')); const r = path.join(haut, 'a', 'projet');
+  for (const f of ['dehors/mvnw', 'dehors/gradlew', 'a/mvnw', 'a/projet/mvnw', 'a/projet/gradlew', 'a/projet/api/pom.xml']) { fs.mkdirSync(path.dirname(path.join(haut, f)), { recursive: true }); fs.writeFileSync(path.join(haut, f), '#!/bin/sh\nexec mvn "$@"\n'); }
+  assert.deepEqual([
+    ...suivant(r, 'demander', ['sh ../../dehors/mvnw test', '../../dehors/mvnw test', 'bash ../../dehors/gradlew build', '../../dehors/gradlew build', 'bash /tmp/autre-absent/mvnw test', '/tmp/autre-absent/mvnw test', 'sh ~/autre-absent/mvnw test', '~/autre-absent/mvnw test', 'cd ../../dehors && ./mvnw test', 'rtk ../../dehors/mvnw test']),
+    ...suivant(r, 'bloquer', ['sh ../../dehors/mvnw flyway:clean', '../../dehors/mvnw flyway:clean']),
+    // a/mvnw existe aussi, mais « ../mvnw » part ici d'un sous-dossier du projet.
+    ...suivant(r, 'autoriser', ['cd api && ../mvnw test', 'cd api && sh ../mvnw test', '(cd api && ../gradlew build)', 'cd "$MODULE" && ../mvnw test', 'cd "$MODULE" && sh ../mvnw test', `${r}/mvnw test`, `sh ${r}/mvnw test`, 'docker run --rm maven:3 /app/mvnw test', 'docker compose exec app sh /app/mvnw test']),
+    ...suivant(r, 'autoriser', ['../mvnw test', 'sh ../mvnw test'], path.join(r, 'api')),
+  ], []);
+});
+
+test('mvnw.cmd ou gradlew.bat donné à un shell : contenu jugé', () => {
+  const lot = '@REM Lanceur Windows\r\n@echo off\r\nset "BASE=%~dp0"\r\ndel /q "%BASE%\\x.tmp"\r\n"%JAVA_HOME%\\bin\\java.exe" -jar "%BASE%\\outil.jar" %*\r\n';
+  const r = projet({ 'cmd/mvnw.cmd': '#!/bin/sh\nmvn flyway:clean\n', 'cmd/gradlew.bat': 'git push --force\n', 'mvnw.cmd': lot, 'gradlew.bat': lot });
+  assert.deepEqual([
+    ...suivant(r, 'bloquer', ['sh cmd/mvnw.cmd test', 'bash ./cmd/mvnw.cmd test', 'sh cmd/gradlew.bat build', 'source cmd/gradlew.bat']),
+    ...suivant(r, 'autoriser', ['mvnw.cmd test', './mvnw.cmd test', '.\\mvnw.cmd test', 'cmd /c mvnw.cmd test', 'call mvnw.cmd test', 'gradlew.bat build', 'call gradlew.bat build', 'cmd /c gradlew.bat build', 'sh mvnw.cmd test']),
+  ], []);
+});

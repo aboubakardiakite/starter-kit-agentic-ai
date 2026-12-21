@@ -230,7 +230,7 @@ export function lanceurJava(nom, args) {
   const shell = lireShell(nom, args);
   if (shell) {
     const lance = LANCEUR.exec(shell.fichier.split(/[\\/]/).at(-1));
-    return lance && { nom: lance[1].toLowerCase(), args: shell.suite, fichier: lance[2] ? null : shell.fichier };
+    return lance && { nom: lance[1].toLowerCase(), args: shell.suite, fichier: shell.fichier };
   }
   if (nom !== 'java') return null;
   const i = args.findIndex((a, k) => CLASSE_LANCEUR.test(a) || (args[k - 1] === '-jar' && JAR_LANCEUR.test(a)));
@@ -309,8 +309,9 @@ export function situer(texte, dossierBrut, source) {
 // Le découpage ne garde que le nom des programmes. Cherche dans le texte les chemins écrits : nom → { './x.sh', … }, vide pour un nom écrit sans chemin.
 export function cheminsEcrits(texte) {
   const trouves = new Map();
-  for (const [, simple, double, nu] of texte.matchAll(/'([^']*)'|"([^"]*)"|((?:\\[\s\S]|[^\s;&|()<>'"`\\])+)/g)) {
-    const mot = simple ?? double ?? nu.replace(/\\([\s\S])/g, '$1');
+  for (const { 1: simple, 2: double, 3: nu, index } of texte.matchAll(/'([^']*)'|"([^"]*)"|((?:\\[\s\S]|[^\s;&|()<>'"`\\])+)/g)) {
+    // « /x » collé à $(…) ou à un guillemet n'est que la fin d'un chemin : $DEBUT, valeur inconnue, le rappelle.
+    const mot = simple ?? double ?? (nu[0] === '/' && /[)`'"]/.test(texte[index - 1] ?? '') ? '$DEBUT' : '') + nu.replace(/\\([\s\S])/g, '$1');
     if (mot.length > 4096 || (nu === undefined && !mot.includes('/'))) continue;
     const nom = mot.split('/').at(-1).toLowerCase();
     if (!trouves.has(nom)) trouves.set(nom, new Set());

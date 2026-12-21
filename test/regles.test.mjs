@@ -777,3 +777,56 @@ test('réglages Maven et Gradle : formats, accolades et variables', () => {
     'git log --format "voir .env" -5', 'git log --pretty ".env"', 'gh pr create --body "voir .env" --title .env', 'xmllint --format pom.xml', 'cat src/{a,b}.js', 'S=x; mvn -s ~/.m2/settings.xml test -Dtest=$S', 'S=x; sh mvnw -s ~/.m2/settings.xml test -Dtest=$S', 'F=pom.xml; cat $F', `cat ${'{a,b}'.repeat(40)}`,
   ]);
 });
+
+// Tous les écarts d'un coup : chaque cas est vu, pas seulement le premier qui échoue.
+const ecarts = (niveau, actions, options) => actions.map((a) => [a, juger(a, options)]).filter(([, d]) => d.niveau !== niveau).map(([a, d]) => `${typeof a === 'string' ? a.slice(0, 120) : JSON.stringify(a)} → ${d.niveau} (${d.famille}) au lieu de ${niveau}`);
+
+test('variable définie dans la commande : suivie à travers les lanceurs et les scripts', () => {
+  const r = projet({
+    'package.json': JSON.stringify({ scripts: { o: 'mvn $OPTS test', w: 'sh mvnw $MVN_ARGS', interne: 'OPTS=-B; mvn $OPTS test', defini: 'OPTS=flyway:clean ./opts.sh', boucle: 'npm run boucle' } }),
+    'opts.sh': '#!/bin/sh\nmvn $OPTS test\n', 'interne.sh': '#!/bin/sh\nOPTS=-q\nmvn $OPTS test\n', 'relais.sh': '#!/bin/sh\n./opts.sh\n',
+  });
+  assert.deepEqual([
+    ...ecarts('bloquer', [
+      'OPTS=flyway:clean; rtk mvn $OPTS', 'OPTS=flyway:clean; rtk proxy ./mvnw $OPTS test', 'OPTS=flyway:clean; docker compose exec app mvn $OPTS', 'OPTS=flyway:clean; docker run --rm maven:3 mvn $OPTS', 'OPTS=flyway:clean; ssh hote mvn $OPTS',
+      'OPTS=flyway:clean; watch mvn $OPTS', 'OPTS=flyway:clean; call mvnw.cmd $OPTS', 'OPTS=flyway:clean; pnpm exec mvn $OPTS', 'OPTS=flyway:clean; concurrently "mvn $OPTS"', 'OPTS=flywayClean; kubectl exec pod -- ./gradlew $OPTS',
+      'export OPTS=flyway:clean; ./opts.sh', 'OPTS=flyway:clean ./opts.sh', 'export OPTS=flyway:clean && sh opts.sh', 'OPTS=flyway:clean npm run o', 'export MVN_ARGS=liquibase:dropAll; npm run w', ': ${OPTS:=flyway:clean}; mvn $OPTS',
+      'export OPTS=flyway:clean; ./relais.sh', 'export OPTS=flyway:clean; rtk npm run o', 'OPTS=flyway:clean; rtk npx mvn $OPTS', 'G=flyway:clean; rtk mvn $G', 'OPTS="-q flyway:clean"; rtk mvn ${OPTS} test',
+      './opts.sh; npm run defini', 'npm run o; npm run defini', // le même script, relu parce que la variable a changé
+      'OPTS=flyway:clean; docker run -e OPTS maven sh -c \'mvn $OPTS\'',
+    ], { r }),
+    ...ecarts('demander', ['read OPTS < x; rtk mvn $OPTS', 'for OPTS in a flyway:clean; do rtk mvn $OPTS; done', 'OPTS=$(cat x); rtk mvn $OPTS', 'rtk mvn $G', 'OPTS=deploy; rtk mvn $OPTS', 'read OPTS; export OPTS; ./opts.sh'], { r }),
+    ...ecarts('autoriser', [
+      'rtk mvn $OPTS test', './opts.sh', 'npm run o', 'npm run w', './relais.sh', 'npm run boucle', 'OPTS=-B; rtk mvn $OPTS test', 'export OPTS="-B -ntp"; ./opts.sh', ': ${OPTS:=-B}; mvn $OPTS test', 'G=test; rtk mvn $G',
+      'export OPTS=flyway:clean; ./interne.sh', 'export OPTS=flyway:clean; npm run interne', // la définition intérieure l'emporte
+      'docker run -e MAVEN_CLI_OPTS=-B maven sh -c \'mvn $MAVEN_CLI_OPTS test\'', 'docker run --env MAVEN_CLI_OPTS maven sh -c \'mvn $MAVEN_CLI_OPTS test\'',
+    ], { r }),
+  ], []);
+});
+
+test('variables Maven : options sans objectif et mot de passe à chiffrer, sans question', () => {
+  assert.deepEqual([
+    ...ecarts('autoriser', ['MAVEN_CLI_OPTS="-s .m2/settings.xml --batch-mode"; mvn $MAVEN_CLI_OPTS test', 'MAVEN_CLI_OPTS="-s .m2/settings.xml"; sh mvnw $MAVEN_CLI_OPTS test', 'MAVEN_ARGS="${MAVEN_ARGS:-} -B" mvn verify', 'MAVEN_ARGS="${MAVEN_ARGS-} -B" mvn verify', 'mvn ${MAVEN_CLI_OPTS:-} test', 'mvn --encrypt-password "$P"', 'mvn -ep "$P"', 'mvn --encrypt-master-password "$P"']),
+    ...ecarts('demander', ['MAVEN_CLI_OPTS="-s .m2/settings.xml"; mvn $MAVEN_CLI_OPTS test; cat $MAVEN_CLI_OPTS', 'MAVEN_ARGS="${MAVEN_ARGS:-$BUT} -B" mvn verify', 'mvn ${GOAL:-}']),
+    ...ecarts('bloquer', ['MAVEN_CLI_OPTS="-s .m2/settings.xml flyway:clean"; mvn $MAVEN_CLI_OPTS test', 'MAVEN_ARGS="${MAVEN_ARGS:-} flyway:clean" mvn verify', 'OPTS=flyway:clean; mvn ${OPTS:-} test']),
+  ], []);
+});
+
+test('programme dont le chemin commence par une substitution : reconnu à son dernier segment', () => {
+  const r = projet({ mvnw: '#!/bin/sh\nexec mvn "$@"\n' }, true);
+  assert.deepEqual([
+    ...ecarts('bloquer', ['"$(pwd)/mvnw" flyway:clean', '$(pwd)/mvnw flyway:clean', '`pwd`/mvnw flyway:clean', '"$(dirname "$0")/mvnw" flyway:clean', '"$(git rev-parse --show-toplevel)/mvnw" flyway:clean', '"$(cd .. && pwd)/mvnw" flyway:clean', '"$(pwd)/bin/flyway" clean', '"$(pwd)/node_modules/.bin/prisma" migrate reset', '"$(npm bin)/prisma" migrate reset', '"$(pwd)"/mvnw flyway:clean'], { r }),
+    ...ecarts('autoriser', ['"$(pwd)/mvnw" test', '$(pwd)/mvnw test', '`pwd`/mvnw test', '"$(pwd)"/mvnw test', '"$ROOT"/mvnw test', '"$(git rev-parse --show-toplevel)/mvnw" test', '"$(dirname "$0")/mvnw" test', '"$(pwd)/mvnw" package -pl deploy', '"$(npm bin)/eslint" src'], { r }),
+    ...ecarts('demander', ['"$(which git)" push', '"$(cat x)" push', '"$(pwd)/$X" push', '"$(pwd)/x.sh"'], { r }),
+  ], []);
+});
+
+test('temps borné : une longue valeur répétée en position d’objectif', () => {
+  const debut = performance.now();
+  assert.deepEqual([
+    ...ecarts('demander', [[2000, 1000], [6000, 3000], [15000, 8000]].map(([a, b]) => `G="${'a '.repeat(a)}"; mvn ${'$G '.repeat(b)}`)),
+    ...ecarts('demander', [`OPTS="${'-B '.repeat(6000)}"; rtk mvn ${'$OPTS '.repeat(3000)}`]),
+    ...ecarts('bloquer', [`G="${'a '.repeat(6000)}"; mvn ${'$G '.repeat(3000)}; mvn flyway:clean`]),
+  ], []);
+  assert.ok(performance.now() - debut < 5000, `${Math.round(performance.now() - debut)} ms`);
+});

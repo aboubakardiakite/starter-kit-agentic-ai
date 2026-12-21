@@ -9,13 +9,17 @@ import { lisible, nomAffiche } from './affichage.mjs';
 const SCRIPTS_MAX = 5;
 const NOM_DEPLOIEMENT = /(^|[:_-])deploy([:_-]|$)/i;
 
-// Juge des textes une seule fois par situation, 5 niveaux au plus. Rend le contexte du dernier texte jugé.
+const enCle = (valeurs) => JSON.stringify(valeurs) ?? '';
+
+// Juge des textes une seule fois par situation, 5 niveaux au plus. Un texte déjà jugé l'est encore si une variable qu'il a lue chez son appelant a changé. Rend le contexte du dernier texte jugé.
 function jugerContenu(juge, cle, textes, ctx, suite) {
   const situation = [cle, ctx.principal, ...ctx.dossiers, ctx.inconnu, ctx.distant, juge.secondaire, juge.lanceur, ...suite].join('\0');
-  if (juge.scripts.has(situation)) return ctx;
-  juge.scripts.add(situation);
+  const connus = juge.scripts.get(situation) ?? [];
+  if (connus.some((lues) => [...lues].every(([nom, cle]) => enCle(ctx.valeurs(nom)) === cle))) return ctx;
+  const lues = new Map(); juge.scripts.set(situation, [...connus, lues]);
+  const valeurs = (nom) => { const v = ctx.valeurs(nom); lues.set(nom, enCle(v)); return v; };
   let fin = ctx;
-  for (const t of textes) fin = juge.jugerTexte(t, { ...ctx, scripts: ctx.scripts + 1, parametres: suite.join(' ') });
+  for (const t of textes) fin = juge.jugerTexte(t, { ...ctx, valeurs, scripts: ctx.scripts + 1, parametres: suite.join(' ') });
   return fin;
 }
 
@@ -92,6 +96,9 @@ function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = 
     const abs = resoudre(fichier, d);
     if (abs === null) return;
     const cible = reel(abs, juge.liens);
+    // Un mvnw d'un autre projet demande, même absent. Seul le dossier courant compte, s'il est connu : « cd api && ../mvnw » reste dans le projet.
+    const situe = d === ctx.principal && !ctx.distant && (!ctx.inconnu || abs === resoudre(fichier, null));
+    if (lanceur && situe && relatif(juge.racine, cible) === null) { trouve = true; illisible('situé hors du projet'); return; }
     if (juge.ecrits.has(cible)) { trouve = true; illisible('écrit par la même commande'); return; }
     if (!existe(abs)) return;
     if (nomSecret(abs) || nomSecret(cible)) return; // déjà jugé comme secret, jamais ouvert

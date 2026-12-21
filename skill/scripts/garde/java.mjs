@@ -35,7 +35,7 @@ export function outilJava(nom) { const n = nom.replace(/^\./, ''); return Object
 
 const options = (liste) => new Set(liste.split(' '));
 const VALEUR = {
-  mvn: options('-s --settings -gs --global-settings -t --toolchains -gt --global-toolchains -f --file -P --activate-profiles -pl --projects -rf --resume-from -T --threads -l --log-file -b --builder -D --define --color'),
+  mvn: options('-s --settings -gs --global-settings -t --toolchains -gt --global-toolchains -f --file -P --activate-profiles -pl --projects -rf --resume-from -T --threads -l --log-file -b --builder -D --define --color -ep --encrypt-password -emp --encrypt-master-password'),
   gradle: options('-p --project-dir -b --build-file -c --settings-file -I --init-script -g --gradle-user-home -x --exclude-task -D --system-prop -P --project-prop -F --dependency-verification -M --write-verification-metadata --project-cache-dir --include-build --console --warning-mode --max-workers --priority --tests --args --task --configuration --dependency --type --dsl --project-name --package --test-framework --gradle-version --distribution-type'),
 };
 
@@ -72,33 +72,53 @@ export function definitions(appels, { affectations, valeurs }) {
   return trouvees;
 }
 
+// Noms transmis par docker run -e X ou --env X=v : ils ne changent pas la variable de la commande.
+export const nomsTransmis = (appels) => appels.filter(({ mots }) => mots.some((m) => /^(docker(-compose)?|podman|nerdctl)$/i.test(m)))
+  .flatMap(({ mots }) => mots.flatMap((m, i) => (/^(-e|--env)$/.test(mots[i - 1]) ? /^\w+(?==|$)/ : /(?<=^--env=)\w+/).exec(m) ?? []));
+
 const VALEURS_MAX = 10;
-// Rend valeurs(nom) : toutes celles que la commande donne à cette variable, null si elles ne sont pas toutes connues, undefined si elle n'y est pas définie.
+// Rend valeurs(nom) : toutes celles que la commande donne à cette variable, null si elles ne sont pas toutes connues, undefined si elle n'est définie nulle part.
 // Le nom écrit ailleurs que dans ces affectations (read X, for X in…) peut en être une autre : valeur inconnue.
-export function creerValeurs(texte, liste) {
-  let mentions = null; const connues = new Map();
-  return (nom) => {
+// dehors : valeurs() de la commande qui a lancé ce texte, pour un nom que ce texte ne définit pas.
+export function creerValeurs(texte, liste, transmis, dehors) {
+  let mentions = null; const connues = new Map(); const parDefaut = new Set(); const reponses = new Map();
+  const compter = (nom, n) => mentions.set(nom, (mentions.get(nom) ?? 0) + n);
+  const noter = (nom, valeur) => connues.set(nom, [...(connues.get(nom) ?? []).slice(0, VALEURS_MAX), valeur]);
+  const chercher = (nom) => {
     if (!mentions) {
       mentions = new Map();
-      for (const [m] of texte.matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) mentions.set(m, (mentions.get(m) ?? 0) + 1);
-      for (const d of liste) { const k = d.indexOf('='); const n = d.slice(0, k); connues.set(n, [...(connues.get(n) ?? []).slice(0, VALEURS_MAX), d.slice(k + 1)]); }
+      for (const [m] of texte.matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) compter(m, 1);
+      for (const d of liste) { const k = d.indexOf('='); noter(d.slice(0, k), d.slice(k + 1)); }
+      for (const nom of transmis) compter(nom, -1);
+      for (const [, nom, valeur] of texte.matchAll(/\$\{(\w+):?=([^{}]*)/g)) { compter(nom, 1); noter(nom, valeur.replace(/["']/g, '')); parDefaut.add(nom); }
     }
-    if (!mentions.has(nom)) return undefined;
+    if (!(mentions.get(nom) > 0)) return dehors?.(nom);
+    const avant = parDefaut.has(nom) ? dehors?.(nom) : undefined; // ${X:=v} garde la valeur reçue
     const valeurs = connues.get(nom) ?? [];
-    return valeurs.length === mentions.get(nom) && valeurs.length <= VALEURS_MAX && !valeurs.some((v) => /[$`]/.test(v)) ? valeurs : null;
+    if (avant === null || valeurs.length !== mentions.get(nom) || valeurs.length > VALEURS_MAX || valeurs.some((v) => /[$`]/.test(v))) return null;
+    return avant ? [...avant, ...valeurs] : valeurs;
   };
+  return (nom) => { if (!reponses.has(nom)) reponses.set(nom, chercher(nom)); return reponses.get(nom); };
 }
 
 // Variables d'options courantes en CI : $MAVEN_OPTS, ${MAVEN_CLI_OPTS}, "${MVN_ARGS[@]}".
 const VARIABLE_OPTIONS = /^\$\{?(\w*(?:OPTS|OPTIONS|ARGS|FLAGS))(?:\[[@*]\])?\}?$/;
 
+const sansDefautVide = (mot) => mot.replace(/\$\{(\w+):?-\}/g, '${$1}'); // ${X:-} vaut ${X}
+
+// Mots de MAVEN_ARGS, que Maven lit comme des arguments. Sa propre valeur précédente n'en est pas un.
+export const motsMavenArgs = (valeur) => valeur.split(/\s+/).filter((m) => m && !/^\$\{?MAVEN_ARGS\}?$/.test(sansDefautVide(m)));
+
+const DEVELOPPE_MAX = 50_000; // caractères, valeurs remplacées
+
 // Remplace les variables placées en position d'objectif. { args, inconnu } : inconnu si l'une d'elles garde une valeur inconnue.
 export function remplacerObjectifs(outil, args, valeurs) {
   if (!Object.hasOwn(VALEUR, outil)) return { args, inconnu: false };
-  let inconnu = false;
+  let inconnu = false; let taille = 0;
   const garder = (mot) => { inconnu = true; return [mot]; };
-  const remplaces = args.flatMap((a, i) => {
-    if (!/[$`]/.test(a) || !estObjectif(outil, args, i)) return [a];
+  const remplaces = args.flatMap((recu, i) => {
+    if (!/[$`]/.test(recu) || !estObjectif(outil, args, i)) return [recu];
+    const a = sansDefautVide(recu);
     const options = VARIABLE_OPTIONS.exec(a)?.[1];
     if (options && valeurs(options) === undefined) return [];
     if (/\$\(|`/.test(a)) return garder(a);
@@ -108,6 +128,8 @@ export function remplacerObjectifs(outil, args, valeurs) {
     const [variable, ...autres] = objectif.matchAll(/\$(?:\{(\w+)\}|(\w+)|)/g);
     const connues = autres.length ? null : valeurs(variable[1] ?? variable[2]);
     if (!connues) return garder(mot);
+    for (const v of connues) taille += objectif.length + v.length;
+    if (taille > DEVELOPPE_MAX) return garder(mot);
     return connues.flatMap((v) => objectif.replace(variable[0], () => v).split(/\s+/).filter(Boolean));
   });
   return { args: remplaces, inconnu };
