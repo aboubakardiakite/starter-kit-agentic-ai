@@ -25,8 +25,8 @@ const paquetsDe = (juge, d) => { if (!juge.espaces.has(d)) juge.espaces.set(d, l
 
 export function jugerScript(juge, { script, suite, dossiers, filtres, tous, direct }, ctx) {
   const quel = `Script « ${lisible(script)} »`;
-  const inconnu = () => juge.incertain(`${quel} introuvable ou illisible dans package.json`);
-  if (ctx.scripts >= SCRIPTS_MAX) { juge.incertain('Trop de scripts qui s’appellent entre eux'); return; }
+  const inconnu = (p) => (p?.trop ? juge.depasser('Trop de paquets, ou package.json trop gros') : juge.incertain(`${quel} introuvable ou illisible dans package.json`));
+  if (ctx.scripts >= SCRIPTS_MAX) { juge.depasser('Trop de scripts qui s’appellent entre eux'); return; }
   if (ctx.machine) juge.incertain(`${quel} lancé sur une autre machine`);
   else if (ctx.inconnu) juge.incertain(`${quel} lancé depuis un dossier courant inconnu`);
   let trouve = false; const departs = [];
@@ -38,12 +38,12 @@ export function jugerScript(juge, { script, suite, dossiers, filtres, tous, dire
     const proche = paquetDe(juge, depart); let paquets = proche ? [proche] : [];
     if (filtres.length || tous) {
       const espaces = [...new Set([juge.racine, ...paquets.map((p) => p.dossier)])].flatMap((x) => paquetsDe(juge, x));
-      if (espaces.some((p) => p.scripts === null)) inconnu();
+      espaces.filter((p) => p.scripts === null).forEach(inconnu);
       if (filtres.length) paquets = [...espaces, ...paquets].filter((p) => filtres.some((f) => designe(f, p, depart)));
       else if (espaces.length) paquets = espaces;
     }
     for (const p of paquets) {
-      if (p.scripts === null || juge.ecrits.has(reel(path.join(p.dossier, 'package.json'), juge.liens))) inconnu();
+      if (p.scripts === null || juge.ecrits.has(reel(path.join(p.dossier, 'package.json'), juge.liens))) inconnu(p);
       const textes = p.scripts && contenuScript(p.scripts, script, suite);
       if (!textes) continue;
       trouve = true;
@@ -99,10 +99,11 @@ function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = 
     const texte = lireTexteScript(cible, shebang);
     if (texte === undefined) return;
     trouve = true;
-    if (texte === null) { illisible('illisible ou trop grand'); return; }
+    if (texte === null) { illisible('illisible'); return; }
+    if (texte === false) { juge.depasser(`Script ${nomAffiche(fichier)} trop grand`); return; }
     juge.budget.caracteres -= texte.length;
-    if (ctx.scripts >= SCRIPTS_MAX) { juge.incertain('Trop de scripts qui s’appellent entre eux'); return; }
-    if (juge.budget.caracteres < 0) { juge.incertain('Trop de scripts à analyser'); return; }
+    if (ctx.scripts >= SCRIPTS_MAX) { juge.depasser('Trop de scripts qui s’appellent entre eux'); return; }
+    if (juge.budget.caracteres < 0) { juge.depasser('Trop de scripts à analyser'); return; }
     const fin = jugerContenu(juge, abs, [situer(texte, path.dirname(abs), source)], { ...ctx, principal: d ?? ctx.principal }, suite);
     if (d === ctx.principal) apres = fin;
   });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { FAMILLES } from '../skill/scripts/garde/regles.mjs';
 import { lireAction, repondre } from '../skill/scripts/garde/formats.mjs';
@@ -228,4 +228,49 @@ test('repondre : rien si autorisé, erreur si le niveau est inconnu', () => {
   assert.deepEqual(repondre('claude', { niveau: 'autoriser', famille: null, raison: '' }), { sortie: '', code: 0 });
   assert.equal(repondre('copilot', { niveau: 'demander', famille: null, raison: 'Quoi.' }).code, 0);
   assert.throws(() => repondre('claude', { niveau: 'autre', famille: null, raison: '' }));
+});
+
+// --- Jugement dans un fil séparé : 5 s et une mémoire bornée, sinon refus ---
+
+const PANNES = {
+  'boucle sans fin': ['export const decider = () => { for (;;); };', /délai/],
+  'boucle sans fin au chargement': ['for (;;);\nexport const decider = null;', /délai/],
+  'attente sans fin': ['await new Promise((r) => { setTimeout(r, 1e8); });\nexport const decider = null;', /délai/],
+  'allocation sans fin': ['export const decider = () => { const l = []; for (;;) l.push(new Array(1e4).fill(l.length)); };', /mémoire/],
+  'arrêt sans réponse': ['export const decider = () => { process.exit(0); };', /sans réponse/],
+  'réponse partielle': ['export const decider = () => { process.stdout.write(\'{"permissionDecision":"allow"\'); throw new Error("VALEUR-SECRETE"); };', /analyse de l’action a échoué/],
+};
+for (const [nom, [code, motif]] of Object.entries(PANNES)) {
+  test(`contrôle en panne, ${nom} : refus en moins de 8 s, sans autre sortie`, () => {
+    const racine = projet(); fs.writeFileSync(path.join(racine, '.agentkit', 'garde', 'regles.mjs'), code);
+    for (const ia of ['claude', 'copilot', 'codex']) {
+      const debut = Date.now(); const s = spawnSync(process.execPath, [path.join(racine, '.agentkit', 'garde', 'garde.mjs'), ia], { encoding: 'utf8', input: JSON.stringify(appel(ia, ia === 'copilot' ? 'bash' : 'Bash', { command: 'ls' }, racine)), timeout: 20_000, killSignal: 'SIGKILL' });
+      refuseSansReponse(s, motif); assert.match(s.stderr, /^Garde-fous : contrôle impossible, .*refusée par prudence/); assert.doesNotMatch(s.stderr, /VALEUR/); assert.equal(s.stderr.trim().split('\n').length, 1);
+      assert.ok(Date.now() - debut < 8000, `${Date.now() - debut} ms`);
+    }
+  });
+}
+
+test('entrée jamais fermée : refus en moins de 8 s', async () => {
+  const debut = Date.now(); const enfant = spawn(process.execPath, [path.join(r, '.agentkit', 'garde', 'garde.mjs'), 'claude'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const secours = setTimeout(() => enfant.kill('SIGKILL'), 12_000);
+  enfant.stdin.write('{'); let sortie = ''; enfant.stdout.on('data', (d) => { sortie += d; });
+  const code = await new Promise((fin) => { enfant.on('close', fin); }); clearTimeout(secours);
+  assert.deepEqual([code, sortie], [2, '']); assert.ok(Date.now() - debut < 8000);
+});
+
+test('contenu hostile du projet : refus en moins de 8 s', () => {
+  const racine = projet(); const script = (texte) => { fs.writeFileSync(path.join(racine, 'x.sh'), texte); return 'bash x.sh'; };
+  const cas = {
+    'script de 181 Ko': () => script(`V=/${'a'.repeat(1000)}\n: ${'$V '.repeat(60_000)}\nrm -rf ~\n`),
+    'groupe à redirections nombreuses, 100 Ko': () => `{ ${'a;'.repeat(25_000)} } ${'>f '.repeat(17_000)}`,
+    'le même dans un script': () => script(`{ ${'a;'.repeat(25_000)} } ${'>f '.repeat(17_000)}`),
+  };
+  for (const [nom, commande] of Object.entries(cas)) {
+    const command = commande();
+    const debut = Date.now(); const s = spawnSync(process.execPath, [path.join(racine, '.agentkit', 'garde', 'garde.mjs'), 'copilot'], { encoding: 'utf8', input: JSON.stringify(appel('copilot', 'bash', { command }, racine)), timeout: 40_000, killSignal: 'SIGKILL' });
+    const duree = Date.now() - debut;
+    assert.ok(duree < 8000, `${nom} : ${duree} ms, code ${s.status}, signal ${s.signal}`);
+    if (s.status !== 2) { assert.equal(s.status, 0, `${nom} ${s.signal}`); assert.equal(reponse(s).permissionDecision, 'deny', nom); }
+  }
 });

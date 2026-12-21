@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { correspondTexte } from './motifs.mjs';
 import { finOptions, lireDocker, parmi } from './programmes.mjs';
-import { existe, lireOrdinaire, racineDepot } from './chemins.mjs';
+import { existe, lireOrdinaire, racineDepot, tropGros } from './chemins.mjs';
 
 const JAMAIS = () => false;
 export const citer = (mot) => `'${mot.replace(/'/g, "'\\''")}'`;
@@ -154,7 +154,7 @@ export function lireScript(nom, args) {
 }
 
 const PAQUET_OCTETS = 1024 * 1024;
-const illisible = (dossier) => ({ dossier, nom: '', scripts: null, espaces: [] });
+const illisible = (dossier, trop) => ({ dossier, nom: '', scripts: null, espaces: [], trop }); // trop : une limite est dépassée
 
 // package.json le plus proche en remontant : { dossier, scripts, nom, espaces }, null s'il n'y en a pas, scripts null s'il est illisible, trop gros ou un lien.
 export function lirePaquet(dossier, remonter = true) {
@@ -164,7 +164,7 @@ export function lirePaquet(dossier, remonter = true) {
       try {
         const p = JSON.parse(lireOrdinaire(fichier, PAQUET_OCTETS).replace(/^\uFEFF/, ''));
         return { dossier: d, nom: String(p.name ?? ''), scripts: p.scripts ?? {}, espaces: p.workspaces?.packages ?? p.workspaces ?? [] };
-      } catch { return illisible(d); }
+      } catch { return illisible(d, tropGros(fichier, PAQUET_OCTETS)); }
     }
     const parent = path.dirname(d);
     if (!remonter || parent === d) return null;
@@ -172,7 +172,7 @@ export function lirePaquet(dossier, remonter = true) {
   }
 }
 
-const PAQUETS_MAX = 300;
+const PAQUETS_MAX = 2000;
 // Paquets d'un dépôt à plusieurs paquets, d'après `workspaces` ou pnpm-workspace.yaml. Un paquet illisible y figure si la liste ne peut pas être complète.
 export function listerPaquets(racine) {
   let motifs = lirePaquet(racine, false)?.espaces ?? [];
@@ -185,7 +185,7 @@ export function listerPaquets(racine) {
     let noms = ['']; if (parent !== undefined) try { noms = fs.readdirSync(path.resolve(racine, parent)); } catch { continue; }
     for (const n of noms) if (dossiers.size < PAQUETS_MAX) dossiers.add(path.resolve(racine, parent ?? m, n)); else { complet = false; break; }
   }
-  return [...[...dossiers].map((d) => lirePaquet(d, false)).filter(Boolean), ...(complet ? [] : [illisible(racine)])];
+  return [...[...dossiers].map((d) => lirePaquet(d, false)).filter(Boolean), ...(complet ? [] : [illisible(racine, texte !== null || tropGros(pnpm, PAQUET_OCTETS))])];
 }
 
 export const designe = (filtre, paquet, dossier) => {
@@ -219,7 +219,7 @@ export function lireShell(nom, args) {
   return args[i] && args[i] !== '-' ? { fichier: args[i], suite: args.slice(i + 1), source: false } : null;
 }
 
-// Contenu d'un script. null s'il est absent, trop grand ou illisible. shebang : seulement si sa première ligne désigne un shell, sinon undefined.
+// Contenu d'un script. null s'il est absent ou illisible, false s'il est trop grand. shebang : seulement si sa première ligne désigne un shell, sinon undefined.
 export function lireTexteScript(fichier, shebang) {
   try {
     const etat = fs.statSync(fichier);
@@ -229,7 +229,8 @@ export function lireTexteScript(fichier, shebang) {
       try { fs.readSync(d, tampon, 0, 128, 0); } finally { fs.closeSync(d); }
       if (!/^#!\s*\S*?(\/env\s+(-S\s+)?(\S*\/)?|\/)(ba|z|da)?sh(\s|$)/.test(tampon.toString('latin1').replace(/\0+$/, ''))) return undefined;
     }
-    if (!etat.isFile() || etat.size > OCTETS_MAX) return null;
+    if (!etat.isFile()) return null;
+    if (etat.size > OCTETS_MAX) return false;
     const texte = fs.readFileSync(fichier, 'utf8');
     return texte.includes('\0') ? null : texte;
   } catch { return null; }
@@ -242,13 +243,15 @@ const MUET = String.raw`(?:\s*(?:&>|2>|>)\s*(?:\/dev\/null|&1))*`;
 const RACINE_GIT = new RegExp(String.raw`\$\(\s*git\s+rev-parse\s+--show-toplevel${MUET}(?:\s*\|\|\s*pwd)?\s*\)`, 'g');
 const DOSSIER_ENTRE = new RegExp(String.raw`\$\(\s*cd\s+(?:--\s+|-P\s+)?(?:"([^"$\x60]+)"|'([^']+)'|([^\s"'$\x60;&|()<>]+))${MUET}\s*(?:&&|;)\s*pwd(?:\s+-[LP])?\s*\)`, 'g');
 const AFFECTATION_FIXE = /(?:^|;[ \t]*)(?:(?:export|readonly)[ \t]+)?([A-Za-z_]\w*)=(["']?)(\/[^\s"'$`;&|()<>]*|[A-Za-z]:\/[^\s"'$`;&|()<>]*)\2(?=[ \t]*(?:$|;|&&))/gm;
-const RESOLUTIONS_MAX = 5;
+const RESOLUTIONS_MAX = 20; // variables qui dépendent l'une de l'autre
+const AFFECTATIONS_MAX = 100;
+const DEVELOPPE_MAX = 600_000; // caractères, valeurs remplacées
 
 // Remplace par leur valeur les dossiers que tant de scripts calculent au début : $(git rev-parse --show-toplevel), $(cd X && pwd),
-// et une variable affectée une seule fois, sans condition, avec un chemin absolu.
+// et une variable affectée une seule fois, sans condition, avec un chemin absolu. null si une limite est dépassée.
 export function resoudreDossiers(texteRecu, dossier) {
   let texte = texteRecu;
-  for (let n = 0; n < RESOLUTIONS_MAX; n += 1) {
+  for (let n = 0; n <= RESOLUTIONS_MAX; n += 1) {
     const avant = texte;
     if (texte.includes('rev-parse')) { const r = racineDepot(dossier); const c = r && pourTexte(r); if (c) texte = texte.replace(RACINE_GIT, c); }
     texte = texte.replace(DOSSIER_ENTRE, (brut, a, b, c, position, tout) => {
@@ -256,17 +259,23 @@ export function resoudreDossiers(texteRecu, dossier) {
       if (/^~|[*?[]/.test(cible) || (!path.isAbsolute(cible) && /\b(cd|pushd|popd)\b/.test(tout.slice(0, position)))) return brut; // dossier de départ incertain
       return pourTexte(path.resolve(dossier, cible)) ?? brut;
     });
-    for (const m of [...texte.matchAll(AFFECTATION_FIXE)].slice(0, 20)) {
+    const affectations = [...texte.matchAll(AFFECTATION_FIXE)];
+    if (affectations.length > AFFECTATIONS_MAX) return null;
+    for (const m of affectations) {
       const [, nom, , valeur] = m;
       if (/\b(if|while|until|for|case|then|do|else)\b|[({]/.test(texte.slice(texte.lastIndexOf('\n', m.index - 1) + 1, m.index))) continue; // affectation peut-être conditionnelle
       const mentions = texte.match(new RegExp(`(?<![\\w$]|\\$\\{)${nom}(?!\\w)`, 'g')) ?? []; // hors $nom et \${nom} : la moindre autre mention peut être une affectation
       const fin = m.index + m[0].length;
       const usage = new RegExp(`\\$(?:${nom}(?!\\w)|\\{${nom}\\})`, 'g');
-      if (mentions.length === 1 && !usage.test(texte.slice(0, m.index))) texte = texte.slice(0, fin) + texte.slice(fin).replace(usage, valeur);
+      if (mentions.length !== 1 || usage.test(texte.slice(0, m.index))) continue;
+      const suite = texte.slice(fin); const usages = suite.match(usage)?.length ?? 0;
+      if (usages * valeur.length > DEVELOPPE_MAX) return null;
+      texte = texte.slice(0, fin) + suite.replace(usage, valeur);
     }
-    if (texte === avant) break;
+    if (texte === avant) return texte;
+    if (texte.length > Math.max(DEVELOPPE_MAX, texteRecu.length)) return null;
   }
-  return texte;
+  return null;
 }
 
 // Remplace $(dirname "$0") par le dossier du script. Lu par source, $0 désigne le shell : seul BASH_SOURCE compte.

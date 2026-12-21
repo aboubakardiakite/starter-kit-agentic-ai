@@ -10,6 +10,7 @@ import { migrer, proposer, politiqueActive, secretsExposes } from '../skill/scri
 import adapters from '../skill/scripts/adapters/index.mjs';
 import { FAMILLES } from '../skill/scripts/garde/regles.mjs';
 import { lireAction } from '../skill/scripts/garde/formats.mjs';
+import * as scan from '../skill/scripts/scan.mjs';
 import { entreeHook } from '../skill/scripts/verification.mjs';
 
 const KIT = fileURLToPath(new URL('../skill/scripts/agentkit.mjs', import.meta.url));
@@ -519,7 +520,7 @@ test('brouillon résume les garde-fous avant les différences', () => {
 test('le code d’accord couvre le contenu du contrôle', () => {
   const r = projet(); init(r, ['claude']);
   const { plan, code } = planifier(r);
-  assert.ok(plan.some((p) => p.rel === GARDE && p.apres.includes('controler')));
+  assert.ok(plan.some((p) => p.rel === GARDE && p.apres.includes('jugement.mjs')));
   fs.mkdirSync(path.join(r, '.agentkit/garde')); fs.copyFileSync(path.join(SOURCE, 'motifs.mjs'), path.join(r, '.agentkit/garde/motifs.mjs'));
   assert.notEqual(planifier(r).code, code);
 });
@@ -1222,5 +1223,71 @@ test('réglages de Claude Code illisibles : « non prouvé » pour les IA qui le
   for (const texte of ['{oups', '{"disableAllHooks":"oui"}']) {
     const r = equiper(PAQUET, ['claude', 'copilot']); ecrire(r, '.claude/settings.local.json', texte);
     assert.deepEqual((await verifier(r)).nonProuvees, ['claude', 'copilot'], texte);
+  }
+});
+
+// --- Tour de correction 5 ---
+
+test('Codex : un contrôle qui ne finit pas est refusé par les deux formes du hook', { skip: process.platform === 'win32' }, () => {
+  const r = equiper(PAQUET, ['codex']); const h = hookCodex(r);
+  for (const code of ['export const decider = () => { process.exit(0); };', 'export const decider = () => { for (;;); };']) {
+    fs.writeFileSync(path.join(r, '.agentkit/garde/regles.mjs'), code);
+    const debut = Date.now(); const posix = parShell(h.command, r, { command: 'ls' });
+    assert.deepEqual([posix.status, posix.stdout], [2, ''], posix.stderr); assert.ok(Date.now() - debut < 8000);
+    const windows = parShell(h.commandWindows, r, { command: 'ls' });
+    assert.equal(windows.status, 0, windows.stderr); assert.equal(JSON.parse(windows.stdout).hookSpecificOutput.permissionDecision, 'deny');
+  }
+});
+
+const SOUS = 'packages/a/.codex/config.toml';
+test('Codex : des réglages de hooks dans un sous-dossier donnent une condition, et la conclusion la dit', async () => {
+  for (const [nom, octets] of Object.entries({ coupe: '[features]\nhooks = false\n', doute: 'features = { hooks = false }\n', échappé: '"h\\u006foks" = 1\n', latin: Buffer.from([0x61, 0xe9, 0x0a]) })) {
+    const r = equiper(); fs.mkdirSync(path.join(r, 'packages/a/.codex'), { recursive: true }); fs.writeFileSync(path.join(r, SOUS), octets);
+    const v = await verifier(r);
+    assert.deepEqual(v.erreurs, [], nom); assert.match(v.alertes.join('\n'), /packages\/a\/\.codex\/config\.toml/, nom);
+    assert.match(v.preuves.join('\n'), /secrets : bloqué \(Claude Code, GitHub Copilot, Codex \(à condition de ne pas ouvrir Codex dans packages\/a\)\)/, nom);
+    const s = kit(r, 'verifier'); assert.equal(s.status, 0); assert.doesNotMatch(s.stdout, /Tout est à jour\./, nom); assert.match(s.stdout, /À jour, mais la protection de Codex dépend d’une condition/, nom);
+  }
+});
+
+test('Codex : un sous-dossier sans réglage de hooks ne change rien, et une autre IA non plus', async () => {
+  const r = equiper({ ...PAQUET, [SOUS]: 'model = "x"\n' });
+  assert.match((await verifier(r)).preuves.join('\n'), /^secrets : bloqué$/m); assert.match(kit(r, 'verifier').stdout, /Tout est à jour\./);
+  const autre = equiper({ ...PAQUET, [SOUS]: 'hooks = false\n' }, ['claude']);
+  assert.match(kit(autre, 'verifier').stdout, /Tout est à jour\./);
+});
+
+test('Codex : plusieurs sous-dossiers, dossier non analysé par le scan, lien', async () => {
+  const r = equiper({ ...PAQUET, ...Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((d) => [`p/${d}/.codex/config.toml`, 'hooks = false\n'])), 'dist/.codex/config.toml': 'hooks = false\n', '.github/.codex/config.toml': 'hooks = false\n' });
+  const v = await verifier(r); const alertes = v.alertes.join('\n');
+  for (const d of ['p/a', 'p/g', 'dist', '.github']) assert.ok(alertes.includes(`${d}/.codex/config.toml`), d);
+  assert.match(v.preuves.join('\n'), /ne pas ouvrir Codex dans [^)]* et \d+ autres/);
+});
+
+test('Codex : un réglage de sous-dossier lié hors du projet n’est pas lu et donne la condition', pasWindows, async () => {
+  const r = equiper(); const dehors = path.join(projet({}, false), 'c.toml'); fs.writeFileSync(dehors, 'x = 1\n');
+  fs.mkdirSync(path.join(r, 'packages/a/.codex'), { recursive: true }); fs.symlinkSync(dehors, path.join(r, SOUS));
+  assert.match((await verifier(r)).preuves.join('\n'), /à condition de ne pas ouvrir Codex dans packages\/a/);
+});
+
+test('Codex : un parcours incomplet est dit comme une condition', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const r = equiper({ ...PAQUET, 'ferme/x': '' }); fs.chmodSync(path.join(r, 'ferme'), 0);
+  try {
+    const v = await verifier(r);
+    assert.match(v.alertes.join('\n'), /Codex : recherche incomplète .*ferme/); assert.match(v.preuves.join('\n'), /Codex \(.*à condition de ne pas ouvrir Codex dans un sous-dossier non analysé\)/);
+    assert.doesNotMatch(kit(r, 'verifier').stdout, /Tout est à jour\./);
+  } finally { fs.chmodSync(path.join(r, 'ferme'), 0o755); }
+});
+
+test('scan : le parcours s’arrête à un nombre de dossiers et le dit', () => {
+  const r = projet(Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`d${i}/x`, ''])));
+  assert.deepEqual(scan.parcourir(r, 10).illisibles, ['au-delà de 10 dossiers']); assert.deepEqual(scan.parcourir(r).illisibles, []);
+});
+
+test('Codex : un config.toml qui n’est pas en UTF-8 donne « non prouvé », jamais « bloqué »', async () => {
+  const r = equiper();
+  for (const octets of [Buffer.from([0x61, 0xe9, 0x0a]), Buffer.concat([Buffer.from('[features]\nx = "'), Buffer.from([0xff]), Buffer.from('"\n')])]) {
+    fs.writeFileSync(path.join(r, '.codex/config.toml'), octets); const v = await verifier(r);
+    assert.deepEqual(v.nonProuvees, ['codex']); assert.match(v.alertes.join('\n'), /\.codex\/config\.toml est illisible/); assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/);
   }
 });

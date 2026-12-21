@@ -21,6 +21,7 @@ const unir = (suites) => suites.reduce((a, b) => ({
 /**
  * Rend suivre(appel) pour les appels d'une même commande :
  * transmis : un autre programme, une variable ou une boucle reçoit la sortie, son texte compte donc encore ; recherche : xargs l'a donnée à un programme de recherche ;
+ * suivre.depasse : la chaîne est trop longue pour être suivie.
  * rouvre : lue par `read` ou placée parmi les fichiers d'une commande ; montre : elle finit à l'écran ou dans un fichier ; inconnu : on ne sait pas où elle va.
  */
 export function creerSuivi(appels) {
@@ -59,7 +60,8 @@ export function creerSuivi(appels) {
 
   function destination(d) {
     if (d.genre === 'terminal' || d.genre === 'fichier') return ECRAN;
-    if (d.genre === 'inconnue' || etapes >= ETAPES_MAX) return INCONNU;
+    if (etapes >= ETAPES_MAX) { suivre.depasse = true; return INCONNU; }
+    if (d.genre === 'inconnue') return INCONNU;
     if (vues.has(d)) return vues.get(d);
     vues.set(d, {}); etapes += 1;
     const suite = d.lecteurs ? unir(d.lecteurs.map((l) => recu(l, d.genre))) : { transmis: true, montre: variableMontree(d.variable) };

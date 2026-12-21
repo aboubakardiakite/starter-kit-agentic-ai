@@ -5,6 +5,7 @@ import { interne } from './fichiers.mjs';
 
 const IGNORES = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', 'coverage', 'venv', '__pycache__', 'Pods', 'out', 'bin', 'obj']);
 const PROFONDEUR = 3;
+const DOSSIERS_MAX = 20_000;
 // Dossiers natifs générés par Flutter et React Native : leurs commandes ne sont pas celles du projet.
 const NATIFS = new Set(['android', 'ios', 'macos', 'windows', 'linux', 'web']);
 const GRADLE = ['build.gradle.kts', 'build.gradle'];
@@ -14,6 +15,7 @@ const scripts = (pkg) => { try { return JSON.parse(pkg)?.scripts ?? {}; } catch 
 // Un lien compte aussi, même cassé, sauf vers un dossier. Seul le type de la cible est lu.
 const estFichier = (abs, e) => { if (!e.isSymbolicLink()) return e.isFile(); try { return !fs.statSync(abs).isDirectory(); } catch { return true; } };
 const existe = (...p) => fs.existsSync(path.join(...p));
+const present = (abs) => { try { return Boolean(fs.lstatSync(abs, { throwIfNoEntry: false })); } catch { return true; } }; // dans le doute, présent
 
 const SECRET = /^\.env(\..+)?$/;
 const MODELE = /(example|sample|template|dist)$/;
@@ -21,10 +23,13 @@ const INDICES_BASE = [/(^|\/)prisma\/schema\.prisma$/, /\.sql$/, /(^|\/)(docker-
 const INDICES_DEPLOIEMENT = [/(^|\/)(firebase\.json|vercel\.json|netlify\.toml|fly\.toml)$/, /\.tf$/];
 
 // Un seul parcours : modules (profondeur limitée), secrets et indices (dossiers entiers, hors liens symboliques).
-function parcourir(racine) {
-  const dossiers = []; const secrets = []; const illisibles = [];
+// codex : sous-dossiers qui ont leur propre .codex/config.toml. illisibles : ce que le parcours n'a pas pu voir.
+export function parcourir(racine, max = DOSSIERS_MAX) {
+  const dossiers = []; const secrets = []; const illisibles = []; const codex = []; let vus = 0;
   const indices = { base: [], deploiement: [] };
   const visiter = (rel, niveau, module, gradleParent, dansIndice) => {
+    vus += 1;
+    if (vus > max) { if (vus === max + 1) illisibles.push(`au-delà de ${max} dossiers`); return; }
     let entrees;
     try { entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1)); } catch { illisibles.push(rel || '.'); return; }
     const fichiers = entrees.filter((e) => e.isFile()).map((e) => e.name);
@@ -41,15 +46,17 @@ function parcourir(racine) {
     const mobile = fichiers.includes('pubspec.yaml') || /"react-native"/.test(pkg);
     const gradle = gradleParent || GRADLE.some((f) => fichiers.includes(f));
     for (const e of entrees) {
-      if (!e.isDirectory() || IGNORES.has(e.name) || e.name.startsWith('.')) continue;
+      if (!e.isDirectory()) continue;
       const enfant = chemin(e.name);
+      if (e.name !== '.codex' && present(path.join(racine, enfant, '.codex/config.toml'))) codex.push(enfant);
+      if (IGNORES.has(e.name) || e.name.startsWith('.')) continue;
       const indice = !dansIndice && (e.name === 'migrations' || e.name === 'k8s');
       if (indice) indices[e.name === 'k8s' ? 'deploiement' : 'base'].push(`${enfant}/`);
       visiter(enfant, niveau + 1, module && niveau < PROFONDEUR && !(mobile && NATIFS.has(e.name)), gradle, dansIndice || indice);
     }
   };
   visiter('', 0, true, false, false);
-  return { dossiers, secrets, illisibles, indices };
+  return { dossiers, secrets, illisibles, indices, codex };
 }
 
 const FRAMEWORKS_NODE = { next: 'Next.js', nuxt: 'Nuxt', '@angular/core': 'Angular', react: 'React', vue: 'Vue', svelte: 'Svelte', '@nestjs/core': 'NestJS', express: 'Express', fastify: 'Fastify', 'react-native': 'React Native', 'firebase-functions': 'Firebase Functions', prisma: 'Prisma', typeorm: 'TypeORM' };

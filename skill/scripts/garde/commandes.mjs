@@ -11,8 +11,7 @@
 
 const IMBRICATION_MAX = 40; // $(…), `…`, ${…}
 const RELECTURE_MAX = 8; // bash -c, eval, find -exec…
-const ARITHMETIQUE_MAX = 200; // chaque essai de « (( » relit le texte
-const TEXTE_MAX = 200_000; // texte transmis par un tube
+const ARITHMETIQUE_MAX = 1000; // chaque essai de « (( » relit le texte
 const TRAVAIL_MAX = 1_000_000; // caractères relus ou recopiés et appels produits, pour toute la commande
 const COUT_APPEL = 10;
 
@@ -80,6 +79,8 @@ class Lecteur {
   // Le découpage lui-même n'est plus sûr : aucune destination ne l'est non plus.
   douter() { this.etat.douteux = true; this.etat.ouvert = true; }
 
+  limiter() { this.etat.depasse = true; this.douter(); }
+
   // Le découpage est sûr, mais pas la valeur d'un mot ou l'effet d'un programme.
   hesiter() { this.etat.douteux = true; }
 
@@ -97,7 +98,10 @@ class Lecteur {
     let accolade = 0;
     while (this.i < t.length) {
       const c = t[this.i]; const suivant = t[this.i + 1];
-      if (c === '(' && AFFECTATION.exec(mot.texte)?.[0] === mot.texte && !mot.cite && this.profondeur < IMBRICATION_MAX) { this.imbriquer(() => this.lireTableau(mot)); continue; }
+      if (c === '(' && AFFECTATION.exec(mot.texte)?.[0] === mot.texte && !mot.cite) {
+        if (this.profondeur < IMBRICATION_MAX) { this.imbriquer(() => this.lireTableau(mot)); continue; }
+        this.limiter();
+      }
       if (' \t\n;&|()'.includes(c) || (c === '\r' && suivant === '\n')) break;
       if (c === '<' || c === '>') {
         if (suivant !== '(' || this.i !== debut) break;
@@ -154,7 +158,7 @@ class Lecteur {
   // <(…) ou >(…). Rend false quand l'imbrication est trop profonde : la suite est alors lue à plat.
   lireProcessus(mot) {
     const debut = this.i;
-    if (this.profondeur >= IMBRICATION_MAX) { this.douter(); this.i += 1; return false; }
+    if (this.profondeur >= IMBRICATION_MAX) { this.limiter(); this.i += 1; return false; }
     this.i += 2;
     this.substituer(mot, debut, () => this.imbriquer(() => this.lireListe(')')));
     return true;
@@ -171,14 +175,14 @@ class Lecteur {
     const { t } = this; const debut = this.i;
     const trop = this.profondeur >= IMBRICATION_MAX;
     if (t[debut] === '`') {
-      if (trop) { this.douter(); mot.cite = true; this.i += 1; return; }
+      if (trop) { this.limiter(); mot.cite = true; this.i += 1; return; }
       const interieur = this.lireJusqua('`', true).replace(entreGuillemets ? /\\([$`\\"])/g : /\\([$`\\])/g, '$1');
       this.substituer(mot, debut, () => new Lecteur(interieur, this.etat, this.profondeur + 1).lireListe(null));
       return;
     }
     const c = t[debut + 1];
     if (c === '\\' && t[debut + 2] === '\n') this.douter(); // « $ », fin de ligne échappée, « ( » : substitution pour certains shells
-    if (trop && (c === '(' || c === '{')) { this.douter(); ajouter(mot, '$'); this.i += 1; return; }
+    if (trop && (c === '(' || c === '{')) { this.limiter(); ajouter(mot, '$'); this.i += 1; return; }
     if (c === '(') {
       const fin = t[debut + 2] === '(' ? this.finArithmetique(debut + 3) : -1;
       if (fin >= 0) this.substituer(mot, debut, () => this.lireArithmetique(debut + 3, fin));
@@ -223,7 +227,7 @@ class Lecteur {
   // Position du « )) » fermant, ou -1 s'il s'agit de parenthèses imbriquées ordinaires.
   finArithmetique(debut) {
     this.etat.arithmetiques += 1;
-    if (this.etat.arithmetiques > ARITHMETIQUE_MAX) { this.douter(); return -1; }
+    if (this.etat.arithmetiques > ARITHMETIQUE_MAX) { this.limiter(); return -1; }
     let niveau = 0;
     for (let j = debut; j < this.t.length; j += 1) {
       const c = this.t[j];
@@ -465,7 +469,6 @@ class Lecteur {
 // rejoué (groupe d'une seule commande) ; tube : reçu par un tube.
 const INCONNU = { texte: '', script: '', sur: false };
 const TERMINAL = { genre: 'terminal' }; const FICHIER = { genre: 'fichier' }; const INCONNUE = { genre: 'inconnue' };
-const borner = (e) => (e.texte.length + e.script.length > TEXTE_MAX ? { texte: e.texte.slice(0, TEXTE_MAX), script: e.script.slice(0, TEXTE_MAX), sur: false } : e);
 const joindre = (mots) => ({ texte: mots.map((m) => m.texte).join(' '), script: mots.map((m) => m.script).join(' '), sur: !mots.some((m) => m.variable) });
 const nomDe = (mot) => (mot.sous.length ? mot.texte : (mot.texte.split(/[\\/]/).at(-1).replace(/\.exe$/i, '') || mot.texte));
 
@@ -473,6 +476,7 @@ class Interprete {
   constructor(etat) { this.etat = etat; this.vers = [TERMINAL]; } // vers : où va la sortie des commandes en cours
 
   douter() { this.etat.douteux = true; }
+  limiter() { this.etat.depasse = true; this.etat.ouvert = true; this.douter(); }
 
   // Un petit texte peut en produire un énorme (tube relu par chaque shell d'un groupe) : au-delà du budget, tout s'arrête et
   // decouper() rend ce qui a été compris, avec le doute.
@@ -488,7 +492,7 @@ class Interprete {
   }
 
   relire(script, entree, niveau) {
-    if (niveau >= RELECTURE_MAX) { this.douter(); this.etat.ouvert = true; return; }
+    if (niveau >= RELECTURE_MAX) { this.limiter(); return; }
     if (niveau) this.depenser(script.length);
     this.parcourir(new Lecteur(script, this.etat, 0).lireListe(null), entree, niveau + 1);
   }
@@ -498,10 +502,11 @@ class Interprete {
 
   parcourir(noeuds, entree, niveau) {
     const { appels } = this.etat; const ouverts = []; const dehors = this.vers;
-    const versDe = (n) => [...n.sorties, ...(n.canal ? [n.canal] : n.sorties.some((s) => s !== TERMINAL) ? [] : ouverts.at(-1)?.vers ?? dehors)];
+    const destinations = (n) => [...n.sorties, ...(n.canal ? [n.canal] : n.sorties.some((s) => s !== TERMINAL) ? [] : ouverts.at(-1)?.vers ?? dehors)];
+    const versDe = (n) => { const vers = destinations(n); this.depenser(vers.length); return vers; }; // copiées pour chaque commande d'un groupe
     const entreeDe = (n) => {
       if (n.flux?.fichier) return INCONNU;
-      if (n.flux) return borner({ texte: n.flux.mot.texte + n.flux.suffixe, script: n.flux.mot.script + n.flux.suffixe, sur: !n.flux.mot.variable });
+      if (n.flux) return { texte: n.flux.mot.texte + n.flux.suffixe, script: n.flux.mot.script + n.flux.suffixe, sur: !n.flux.mot.variable };
       if (n.source) return { ...(n.source.debut === undefined ? n.source.sortie ?? INCONNU : this.sortieGroupe(n.source)), tube: true, canal: n.source.canal };
       return ouverts.length ? ouverts.at(-1).entree : entree;
     };
@@ -551,9 +556,9 @@ class Interprete {
   // Textes connus des commandes d'un groupe, jamais sûrs : l'ordre, les conditions et les boucles ne sont pas rejoués.
   sortieGroupe(groupe) {
     let texte = ''; let script = '';
-    for (let k = groupe.debut; k < groupe.fin && texte.length < TEXTE_MAX; k += 1) { const s = this.etat.appels[k].sortie; texte += s.texte; script += s.script; }
+    for (let k = groupe.debut; k < groupe.fin; k += 1) { const s = this.etat.appels[k].sortie; this.depenser(s.texte.length); texte += s.texte; script += s.script; }
     const seul = groupe.fin - groupe.debut === 1 ? this.etat.appels[groupe.debut].sortie : INCONNU;
-    return { ...borner({ texte, script, sur: false }), previsible: seul.sur || seul.previsible };
+    return { texte, script, sur: false, previsible: seul.sur || seul.previsible };
   }
 
   emettre(mots, entree, sortie = INCONNU) {
@@ -692,7 +697,7 @@ class Interprete {
     const cible = args[i]; const extra = args.slice(i + 1);
     if (script) {
       if (extra.length) this.etat.autres.push(joindre(extra).texte);
-      if (!cible || niveau >= RELECTURE_MAX) { this.douter(); return this.emettre(mots, entree); }
+      if (!cible) { this.douter(); return this.emettre(mots, entree); }
       if (cible.variable || (extra.length && cible.script.includes('$'))) this.douter();
       return this.capturer(() => this.relire(cible.script, entree, niveau));
     }
@@ -712,8 +717,8 @@ class Interprete {
       if (!/^-(exec|execdir|ok|okdir)$/.test(mots[i].texte)) continue;
       let fin = i + 1;
       while (fin < mots.length && mots[fin].texte !== ';' && !(mots[fin].texte === '+' && mots[fin - 1].texte === '{}')) fin += 1;
-      if (fin === mots.length || niveau >= RELECTURE_MAX) this.douter();
-      if (fin > i + 1 && niveau < RELECTURE_MAX) this.executer(mots.slice(i + 1, fin), null, niveau + 1);
+      if (fin === mots.length) this.douter();
+      if (niveau >= RELECTURE_MAX) this.limiter(); else if (fin > i + 1) this.executer(mots.slice(i + 1, fin), null, niveau + 1);
       i = fin;
     }
     return INCONNU;
@@ -728,7 +733,7 @@ class Interprete {
       const s = joindre(args.slice(i));
       if (options.includes('e')) { s.texte = decoder(s.texte); s.script = decoder(s.script); }
       else if (!options.includes('E') && decoder(s.texte) !== s.texte) s.sur = false; // sh et zsh décodent, bash non
-      return borner({ texte: `${s.texte}\n`, script: `${s.script}\n`, sur: s.sur });
+      return { texte: `${s.texte}\n`, script: `${s.script}\n`, sur: s.sur };
     }
     if (nom === 'printf' && args.length) {
       const mots = args[0].texte === '--' ? args.slice(1) : args;
@@ -745,12 +750,12 @@ class Interprete {
             this.depenser(v.length);
             return type === 'b' ? decoder(v) : v;
           });
-        } while (k < valeurs.length && k > avant && sortie.length <= TEXTE_MAX);
+        } while (k < valeurs.length && k > avant);
         return sortie;
       };
       // Largeurs, précisions et conversions numériques ne sont pas reproduites.
       const simple = !/%(?![%sbd])/.test(mots[0].texte.replaceAll('%%', ''));
-      return borner({ texte: rendre('texte'), script: rendre('script'), sur: simple && !mots.some((m) => m.variable) });
+      return { texte: rendre('texte'), script: rendre('script'), sur: simple && !mots.some((m) => m.variable) };
     }
     return INCONNU;
   }
@@ -759,12 +764,12 @@ class Interprete {
 /**
  * @param {string} texte commande telle que reçue
  * @returns {{ appels: { mots: string[], entree: string, entreeInconnue: boolean, redirections: string[] }[], douteux: boolean, incomplet: boolean }}
- * incomplet : budget de travail dépassé, des appels manquent.
+ * incomplet : une limite est dépassée, des appels peuvent manquer.
  * Non énumérables : `vers` sur chaque appel (voir en tête de fichier), et `horsAppels` sur le résultat, ce qui n'est dans les mots d'aucun appel :
  * { ouvert: découpage incertain, autres: textes (heredocs, listes de for, options de préfixe…), valeurs: affectations simples [{ nom, texte }] }
  */
 export function decouper(texte) {
-  const etat = { appels: [], douteux: false, incomplet: false, ouvert: false, autres: [], valeurs: [], affectees: new Set(), arithmetiques: 0, travail: 0 };
+  const etat = { appels: [], douteux: false, incomplet: false, depasse: false, ouvert: false, autres: [], valeurs: [], affectees: new Set(), arithmetiques: 0, travail: 0 };
   try {
     new Interprete(etat).relire(String(texte ?? ''), null, 0);
   } catch {
@@ -775,6 +780,6 @@ export function decouper(texte) {
     if (etat.ouvert) a.vers = [INCONNUE];
     for (const v of a.vers) if (v.lecteurs?.length === 0) v.genre = 'inconnue';
   }
-  const { appels, douteux, incomplet, ouvert, autres, valeurs } = etat;
+  const { appels, douteux, ouvert, autres, valeurs } = etat; const incomplet = etat.incomplet || etat.depasse;
   return Object.defineProperty({ appels, douteux, incomplet }, 'horsAppels', { value: { ouvert, autres, valeurs } });
 }

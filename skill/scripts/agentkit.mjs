@@ -342,9 +342,11 @@ async function principal(argv) {
       break;
     }
     case 'verifier': {
-      const { erreurs, alertes, preuves, controleInstalle, nonProuvees } = await verifier(racine);
+      const { erreurs, alertes, preuves, controleInstalle, nonProuvees, sousReserve } = await verifier(racine);
       direListe(erreurs, 'ERREUR '); direListe(alertes, 'ALERTE '); direListe(preuves, 'PREUVE ');
-      if (!erreurs.length) dire(nonProuvees.length ? `À jour, mais la protection de ${nonProuvees.map((o) => adapters[o].nom).join(', ')} n’est pas prouvée (voir les alertes).` : 'Tout est à jour.');
+      const noms = (ias) => ias.map((o) => adapters[o].nom).join(', ');
+      if (!erreurs.length && nonProuvees.length) dire(`À jour, mais la protection de ${noms(nonProuvees)} n’est pas prouvée (voir les alertes).`);
+      else if (!erreurs.length) dire(sousReserve.length ? `À jour, mais la protection de ${noms(sousReserve)} dépend d’une condition (voir les alertes).` : 'Tout est à jour.');
       if (!erreurs.length && controleInstalle) {
         dire('Contrôle vérifié. Reste à confirmer que ton IA l\'a chargé :');
         for (const o of chargerConfig(racine).outils) dire(`- ${adapters[o].nom} : ${adapters[o].hooks.activer}`);

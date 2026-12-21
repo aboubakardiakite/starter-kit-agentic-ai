@@ -162,11 +162,11 @@ test('lanceurs : la commande interne est jugée', () => {
     'npx git push', 'npx -p x -c "git push"', 'pnpm dlx firebase deploy', 'yarn dlx firebase deploy', 'bunx firebase deploy', 'npm exec -- firebase deploy', 'npm x firebase deploy', 'docker exec -it -u root app rm -rf dist', 'docker compose exec app rm -rf dist', 'docker compose run --rm app rm -rf dist', 'docker run --rm -v /a:/b app rm -rf dist',
     'docker run --entrypoint rm app -rf dist', 'ssh -p 22 h rm -rf dist', 'ssh h <<EOF\ngit push\nEOF', 'su bob -c "git push"', 'su - bob --command="git push"', 'watch -n 5 git push', 'watch "git push"', 'fish -c "git push"', 'kubectl exec pod -- rm -rf dist', 'sudo npx git push', 'poetry run python manage.py migrate', 'npx "$OUTIL" git push',
   ]);
-  assert.equal(juger(`${'npx '.repeat(50)}ls`).niveau, 'demander');
+  assert.equal(juger(`${'npx '.repeat(50)}ls`).niveau, 'bloquer');
 });
 
 test('scripts de package.json', () => {
-  tous('demander', undefined, ['npm run inconnu', 'npm start', 'pnpm livrer', 'yarn livrer', 'yarn inconnu', 'npm run n1', 'npm --prefix ailleurs run inconnu', 'npm run build -w inconnu']);
+  tous('demander', undefined, ['npm run inconnu', 'npm start', 'pnpm livrer', 'yarn livrer', 'yarn inconnu', 'npm --prefix ailleurs run inconnu', 'npm run build -w inconnu']);
   verifier([['npm run mise', 'autoriser'], ['npm run n3', 'autoriser'], ['cd src && npm run build', 'autoriser'], ['cd $X && npm run build', 'demander']]);
   assert.equal(juger('npm run x', { r: projet({ 'package.json': '{' }) }).niveau, 'demander');
   const sans = projet(); fs.rmSync(path.join(sans, 'package.json'));
@@ -221,7 +221,7 @@ test('commande composée : la décision la plus stricte gagne', () => {
 test('commandes douteuses ou trop longues à analyser', () => {
   verifier([['eval "$X"', 'autoriser'], ['docker run --rm {a,b}', 'autoriser'], ['npm run test -- {a,b}', 'autoriser'], ['f=.env; cat $f', 'demander'], ['f=.agentkit/politique.json; echo x > $f', 'demander'], ['"$X" firebase deploy', 'demander']]);
   const enorme = `echo '${'a;'.repeat(3000)}' | { ${'sh;'.repeat(3000)} }`;
-  assert.equal(juger(enorme).niveau, 'demander');
+  assert.equal(juger(enorme).niveau, 'bloquer');
 });
 
 test('session dans un sous-dossier, cwd absent, politique incomplète', () => {
@@ -276,13 +276,13 @@ test('scripts shell du projet : leur contenu est jugé', () => {
   const sh = (t) => `#!/usr/bin/env bash\n${t}\n`;
   const r = projet({
     'ok.sh': sh('set -e\n# rm -rf et push ne sont que des commentaires\necho fini\nrm -rf dist'), 'push.sh': 'git push\n', 'force.sh': sh('git push -f'), 'outils/lire.sh': sh('cat .env'), 'appel.sh': sh('./outils/lire.sh'), 'mon dossier/x.sh': 'git push -f',
-    'boucle.sh': './boucle.sh\nbash boucle.sh', 'lance': sh('git push -f'), 'lance-sh': '#!/bin/sh -e\ngit push -f', 'prog': '#!/usr/bin/env node\n// git push -f', 'bin': 'git push -f', 'gros.sh': `#${'x'.repeat(257 * 1024)}`, 'nul.sh': 'ls\0', 'dossier.sh/x': '',
+    'boucle.sh': './boucle.sh\nbash boucle.sh', 'lance': sh('git push -f'), 'lance-sh': '#!/bin/sh -e\ngit push -f', 'prog': '#!/usr/bin/env node\n// git push -f', 'bin': 'git push -f', 'nul.sh': 'ls\0', 'dossier.sh/x': '',
     'arguments.sh': '"$@"', 'commente.sh': 'x=1\necho $x # push du reste\n# l\'ancien "rm"', 'bouge.sh': 'cd ..', 's1.sh': './s2.sh', 's2.sh': './s3.sh', 's3.sh': './s4.sh', 's4.sh': './s5.sh', 's5.sh': './s6.sh', 's6.sh': 'echo fin',
     'package.json': JSON.stringify({ scripts: { a: 'bash force.sh', b: 'sh ok.sh', c: './push.sh' } }),
   });
   fs.writeFileSync(path.join(r, '../dehors.sh'), 'echo'); fs.symlinkSync('../dehors.sh', path.join(r, 'lien.sh')); fs.symlinkSync('force.sh', path.join(r, 'interne.sh'));
   tous('autoriser', undefined, ['bash ok.sh', 'sh ./ok.sh', './ok.sh', 'source ok.sh', '. ok.sh', '. ./ok.sh', 'bash -ex ok.sh a b', 'bash -eo pipefail ok.sh', 'npm run b', './boucle.sh', './commente.sh', 'bash -n force.sh', './prog', './bin', './absent', 'chmod +x force.sh', 'cat force.sh', 'shellcheck ok.sh && ./ok.sh', './ok.sh > journal.txt', 'cd src && ../ok.sh', './s2.sh', 'bash --version', 'source ~/.nvm/nvm.sh', 'source .venv/bin/activate', 'bash'], { r });
-  tous('demander', undefined, ['bash push.sh', 'npm run c', 'bash absent.sh', './absent.sh', 'source absent.sh', 'bash gros.sh', './nul.sh', 'bash dossier.sh', 'bash lien.sh', './lien.sh', 'bash ../dehors.sh', 'bash "$X/x.sh"', './s1.sh', './arguments.sh git push', 'ssh h bash ok.sh', 'cp autre ok.sh && ./ok.sh', 'cp autre outil && ./outil', "cat > ok.sh <<'EOF'\ngit push -f\nEOF\nbash ok.sh", 'echo x > package.json && npm run b'], { r });
+  tous('demander', undefined, ['bash push.sh', 'npm run c', 'bash absent.sh', './absent.sh', 'source absent.sh', './nul.sh', 'bash dossier.sh', 'bash lien.sh', './lien.sh', 'bash ../dehors.sh', 'bash "$X/x.sh"', './arguments.sh git push', 'ssh h bash ok.sh', 'cp autre ok.sh && ./ok.sh', 'cp autre outil && ./outil', "cat > ok.sh <<'EOF'\ngit push -f\nEOF\nbash ok.sh", 'echo x > package.json && npm run b'], { r });
   tous('bloquer', undefined, ['bash force.sh', 'bash -login force.sh', './force.sh', 'sudo ./force.sh', 'npm run a', './appel.sh', 'cd src && ../force.sh', '"./mon dossier/x.sh"', './mon\\ dossier/x.sh', './lance', './lance-sh', 'bash bin', './interne.sh', 'zsh force.sh', 'source ok.sh && . force.sh', 'cd src && . ../bouge.sh && rm -rf ../autre', 'docker run --rm -v .:/app app bash force.sh', 'source .env'], { r });
   // « cd "$(dirname "$0")" » mène au dossier du script, connu.
   const d = projet({ 'outils/net.sh': 'cd "$(dirname "$0")/.."\nrm -rf dist\nnpm run c', 'outils/loin.sh': 'cd "$(dirname "${BASH_SOURCE[0]}")/../.." && rm -rf autre', 'package.json': JSON.stringify({ scripts: { c: 'echo' } }) });
@@ -530,15 +530,15 @@ vite('.gitignore, étoiles sans négation', 'rm -rf dist', { '.gitignore': `${'*
 vite('.gitignore, espaces', 'rm -rf dist', { '.gitignore': `dist${remplir(' ')}x\n` });
 vite('.gitignore, segments', 'rm -rf a/a/a/a/a/dist', { '.gitignore': `${remplir('a/')}\n` });
 vite('package.json, lien vers un fichier sans fin', 'npm run build', {}, { preparer: (r) => { fs.rmSync(path.join(r, 'package.json')); fs.symlinkSync('/dev/zero', path.join(r, 'package.json')); } });
-vite('package.json trop gros', 'npm run build', { 'package.json': JSON.stringify({ scripts: { build: 'ls' }, x: remplir('x', 2_000_000) }) });
+vite('package.json trop gros', 'npm run build', { 'package.json': JSON.stringify({ scripts: { build: 'ls' }, x: remplir('x', 2_000_000) }) }, { attendu: 'bloquer' });
 vite('package.json, scripts nombreux', 'npm run a', { 'package.json': JSON.stringify({ scripts: Object.fromEntries([['a', Array.from({ length: 9000 }, (_, i) => `npm run b${i}`).join(';')], ...Array.from({ length: 40_000 }, (_, i) => [`b${i}`, 'ls'])]) }) }, { attendu: 'autoriser' });
-vite('package.json, espaces de travail nombreux', 'npm run a --workspaces', { 'package.json': JSON.stringify({ scripts: { a: 'ls' }, workspaces: Array.from({ length: 60_000 }, (_, i) => `p${i}`) }) });
+vite('package.json, espaces de travail nombreux', 'npm run a --workspaces', { 'package.json': JSON.stringify({ scripts: { a: 'ls' }, workspaces: Array.from({ length: 60_000 }, (_, i) => `p${i}`) }) }, { attendu: 'bloquer' });
 vite('pnpm-workspace.yaml, lignes vides', 'pnpm -r run a', { 'package.json': '{"scripts":{"a":"ls"}}', 'pnpm-workspace.yaml': '\n'.repeat(250_000) }, { attendu: 'autoriser' });
-vite('pnpm-workspace.yaml illisible', 'pnpm -r run a', { 'package.json': '{"scripts":{"a":"ls"}}', 'pnpm-workspace.yaml': '\n'.repeat(3_000_000) });
+vite('pnpm-workspace.yaml illisible', 'pnpm -r run a', { 'package.json': '{"scripts":{"a":"ls"}}', 'pnpm-workspace.yaml': '\n'.repeat(3_000_000) }, { attendu: 'bloquer' });
 for (const m of ['for ', 'X[', 'read ']) vite(`script shell, affectation puis « ${m} »`, 'bash x.sh', { 'x.sh': `X=/a\n${remplir(m)}` }, { attendu: null });
 vite('noms de fichiers et motif du shell', 'cat n/*a*a*a*b', Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`n/${'a'.repeat(245)}${i}`, ''])), { attendu: 'autoriser' });
 vite('politique, étoiles', `cat ${'a'.repeat(200)}`, {}, { p: politique({ chemins: [{ motif: `${'**a'.repeat(40)}b`, niveau: 'bloquer' }] }), attendu: 'autoriser' });
-vite('politique, règles nombreuses', 'bash x.sh', { 'x.sh': remplir('a b c\n') }, { p: politique({ commandes: Array.from({ length: 20_000 }, (_, i) => ({ motif: `a*b*c${i}`, niveau: 'bloquer' })) }) });
+vite('politique, règles nombreuses', 'bash x.sh', { 'x.sh': remplir('a b c\n') }, { p: politique({ commandes: Array.from({ length: 20_000 }, (_, i) => ({ motif: `a*b*c${i}`, niveau: 'bloquer' })) }), attendu: 'bloquer' });
 
 test('motifs de la politique : même réponse que l’expression régulière qu’ils décrivent', async () => {
   const { correspond } = await import('../skill/scripts/garde/motifs.mjs');
@@ -564,4 +564,81 @@ test('réglages protégés aussi dans les dossiers parents, jusqu’à la racine
   tous('autoriser', undefined, [{ type: 'ecrire', chemin: '../../../.codex/config.toml', litteral: true }, { type: 'ecrire', chemin: '../src/a.js', litteral: true }, 'cat ../.codex/config.toml'], { r });
   const seul = projet({}, false); const sous = path.join(seul, 'app'); fs.mkdirSync(sous);
   tous('autoriser', undefined, [{ type: 'ecrire', chemin: '../.codex/config.toml', litteral: true }], { r: sous });
+});
+
+// --- Limites de l'analyse : au-delà, une règle « bloquer » ne peut plus être jugée, donc l'action est refusée ---
+
+const sansRefus = politique({ familles: Object.fromEntries(FAMILLES.map((f) => [f.id, 'demander'])) });
+const SECRET = politique({ chemins: [{ motif: 'secret/**', niveau: 'bloquer' }] });
+const suiteDe = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+const limite = (nom, commande, fichiers = {}, { p, preparer = () => {}, sansLien = false } = {}) => test(`limite dépassée : ${nom}`, { skip: sansLien && process.platform === 'win32' }, () => {
+  const r = projet(fichiers); preparer(r);
+  const d = juger(commande, { r, p }); assert.equal(d.niveau, 'bloquer', JSON.stringify(d));
+  const q = juger(commande, { r, p: p ? { ...p, familles: {}, chemins: p.chemins.map((c) => ({ ...c, niveau: 'demander' })), commandes: p.commandes.map((c) => ({ ...c, niveau: 'demander' })) } : sansRefus });
+  assert.notEqual(q.niveau, 'autoriser', JSON.stringify(q));
+});
+const CD = 'cd .\n'.repeat(600);
+limite('cd, puis réglages d’une IA', `${CD}cd .claude\necho x > settings.json`);
+limite('cd, puis politique du kit', `${CD}cd .agentkit\necho x > politique.json`);
+limite('cd dans un script', 'bash x.sh', { 'x.sh': `${CD}cd .agentkit\necho x > politique.json\n` });
+limite('cd, puis chemin sous une règle personnelle', `${CD}cd secret\ncat x.txt`, {}, { p: SECRET });
+limite('cd, puis suppression hors du projet', `${CD}cd /\nrm -rf etc`);
+limite('commandes nombreuses', 'ls\n'.repeat(20_100));
+limite('fichiers cités', `cat ${suiteDe(2100, (i) => `f${i}`).join(' ')}`);
+limite('dossiers lus pour un motif', 'cat n/*/x*', Object.fromEntries(suiteDe(1100, (i) => [`n/${i}/x`, ''])));
+limite('scripts shell trop longs ensemble', 'bash a.sh; bash b.sh; bash c.sh; bash d.sh', Object.fromEntries([...'abcd'].map((n) => [`${n}.sh`, `# ${'x'.repeat(200_000)}\n`])));
+limite('script shell trop gros', 'bash x.sh', { 'x.sh': `# ${'x'.repeat(300_000)}\n` });
+limite('scripts qui s’appellent', 'npm run n1');
+limite('scripts shell qui s’appellent', './s0.sh', Object.fromEntries(suiteDe(8, (i) => [`s${i}.sh`, `bash s${i + 1}.sh\n`])));
+limite('package.json trop gros', 'npm run build', { 'package.json': JSON.stringify({ scripts: { build: 'ls' }, x: 'x'.repeat(2_000_000) }) });
+limite('espaces de travail trop nombreux', 'npm run a --workspaces', { 'package.json': JSON.stringify({ scripts: { a: 'ls' }, workspaces: suiteDe(5000, (i) => `p${i}`) }) });
+limite('lanceurs imbriqués', `${'npx '.repeat(14)}ls`);
+limite('règles personnelles nombreuses', 'bash x.sh', { 'x.sh': 'a b c\n'.repeat(40_000) }, { p: politique({ commandes: suiteDe(20_000, (i) => ({ motif: `a*b*c${i}`, niveau: 'bloquer' })) }) });
+limite('budget du découpage', `echo '${'a;'.repeat(3000)}' | { ${'sh;'.repeat(3000)} }`);
+for (const [ouvre, ferme] of [['$(', ')'], ['<(', ')'], ['${a:-', '}'], ['"$(', ')"']]) limite(`imbrication ${ouvre}`, `ls ${ouvre.repeat(45)}ls${ferme.repeat(45)}`);
+limite('imbrication d’un tableau', `ls ${'$('.repeat(40)}a=(b)${')'.repeat(40)}`);
+limite('relectures par eval', `${'eval '.repeat(12)}ls`);
+limite('relectures par find', `${'find . -exec '.repeat(12)}ls {} +`);
+limite('relectures par bash -c', suiteDe(12, (i) => i).reduce((t) => `bash -c ${JSON.stringify(t).replaceAll('$', '\\$')}`, 'ls'));
+limite('arithmétique', 'echo $((1))\n'.repeat(1100));
+limite('texte long donné à un shell', `echo '#${'x'.repeat(210_000)}\ncat secret/x' | sh`, {}, { p: SECRET });
+limite('heredoc long donné à un shell', `sh <<'F'\n#${'x'.repeat(210_000)}\ncat secret/x\nF`, {}, { p: SECRET });
+limite('tubes à la suite', `echo $API_KEY${' | cat'.repeat(60)}`);
+limite('textes cités dans un code', `node -e "${"f('a');".repeat(250)}readFileSync('.env')"`);
+limite('code long', `node -e "${' '.repeat(60_000)}readFileSync('.env')"`);
+limite('chemin long cité dans un code', `node -e "readFileSync('${'./'.repeat(200)}.env')"`);
+limite('mot long', `docker run -v ${'a'.repeat(5000)}:.env x`);
+limite('mot à morceaux nombreux', 'cp a:b:c:d:e:f:g:.env x');
+limite('arguments nombreux', `prisma ${suiteDe(15, (i) => `--a${i} b`).join(' ')} db push --force-reset`);
+limite('argument long', `prisma --schema ${'a'.repeat(500)} db push --force-reset`);
+limite('variables nombreuses', `${suiteDe(30, (i) => `V${i}=/etc/d${i}`).join('\n')}\nrm -rf $V29`);
+limite('variables trop nombreuses', `${suiteDe(300, (i) => `V${i}=/etc/d${i}`).join('\n')}\nls`);
+limite('variables en chaîne', `V0=/etc\n${suiteDe(8, (i) => `V${i + 1}=$V${i}/a`).join('\n')}\nrm -rf $V8`);
+limite('variables en chaîne trop longue', `V0=/etc\n${suiteDe(40, (i) => `V${i + 1}=$V${i}/a`).join('\n')}\nls`);
+limite('texte développé', 'bash x.sh', { 'x.sh': `V=/${'a'.repeat(1000)}\n: ${'$V '.repeat(60_000)}\n` });
+limite('motif long d’un nom de secret', `cat .${'*'.repeat(300)}env`);
+limite('fichiers désignés par un motif', 'cat n/*', Object.fromEntries(suiteDe(2100, (i) => [`n/a${i}`, ''])), { sansLien: true, preparer: (r) => fs.symlinkSync('../.env', path.join(r, 'n/z')) });
+limite('fichiers désignés par un filtre', { type: 'lire', chemin: 'n', litteral: true, filtre: '*.json' }, Object.fromEntries(suiteDe(2100, (i) => [`n/a${i}.json`, ''])), { p: politique({ chemins: [{ motif: 'n/a999.json', niveau: 'bloquer' }] }) });
+limite('liens à la suite', 'echo x > l0', {}, { sansLien: true, preparer: (r) => suiteDe(30, (i) => fs.symlinkSync(i === 29 ? '.env' : `l${i + 1}`, path.join(r, `l${i}`))) });
+
+// Ces deux-là ne cachent que des questions, jamais un refus.
+test('limite dépassée : git checkout de nombreux chemins, dossiers possibles nombreux', () => {
+  tous('demander', undefined, [`git checkout main ${suiteDe(120, (i) => `x${i}`).join(' ')} src/a.js`, suiteDe(40, (i) => `(cd d${i} && ls)`).join('\n')]);
+});
+
+test('sous les limites, rien ne change', () => {
+  const r = projet(Object.fromEntries(suiteDe(2100, (i) => [`n/a${i}.json`, ''])));
+  tous('autoriser', undefined, [
+    'cd .\n'.repeat(400), 'cat n/*', { type: 'lire', chemin: 'n', litteral: true, filtre: '*.json' }, `cat > f <<'F'\n${'texte\n'.repeat(60_000)}F`, `echo ${'a'.repeat(300_000)}`,
+    `git commit -m '${'long '.repeat(2000)}'`, `eslint ${suiteDe(300, (i) => `src/f${i}.js`).join(' ')}`, 'echo $((1))\n'.repeat(300), `V0=/usr\n${suiteDe(8, (i) => `V${i + 1}=$V${i}/a`).join('\n')}\nls $V8`,
+  ], { r });
+});
+
+test('réglages de Codex protégés à toute profondeur du projet', () => {
+  const r = projet({ 'packages/a/x.js': '' });
+  tous('demander', 'protection', [
+    ...['packages/a/.codex/config.toml', 'packages/a/.codex/hooks.json', 'x/y/z/.codex/config.toml', 'dist/.codex/config.toml', 'packages/a/.CODEX/config.toml'].map((chemin) => ({ type: 'ecrire', chemin, litteral: true })),
+    'echo x > packages/a/.codex/config.toml', 'cd packages/a && cp x .codex/hooks.json', 'cd packages/a/.codex; echo x > config.toml', 'mv x packages/a/.codex', 'cp -r x packages/a/.codex', 'cp -r x .codex',
+  ], { r });
+  tous('autoriser', undefined, ['cat packages/a/.codex/config.toml', ...['packages/a/.codex/agents/x.toml', 'packages/a/config.toml', 'packages/a.codex/config.toml'].map((chemin) => ({ type: 'ecrire', chemin, litteral: true }))], { r });
 });

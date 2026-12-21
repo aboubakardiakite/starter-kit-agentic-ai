@@ -23,18 +23,18 @@ const EXCLU_GIT = /^:(!|\^|\(exclude)/;
 const sansLien = (t) => (/^(?!file:)\w+:\/\//.test(t) ? [] : [t]);
 // Un mot peut contenir un chemin : --file=x, if=x, -fx, @x, hote:x, ./x:/app/x
 function morceaux(mot) {
-  if (mot.length > 4096) return [];
+  if (mot.length > 4096) return mot.split(/[=:@]/).filter((m) => m && m.length <= 4096); // trop long pour un chemin, pas ses morceaux
   const liste = [mot];
   const egal = mot.indexOf('=');
   if (egal > 0) liste.push(mot.slice(egal + 1));
   if (/^-[a-zA-Z]./.test(mot)) liste.push(mot.slice(2));
   for (const m of liste.slice()) { const at = m.lastIndexOf('@'); if (at >= 0) liste.push(m.slice(at + 1)); }
-  for (const m of liste.slice()) if (m.includes(':') && !m.includes('://')) liste.push(...m.split(':').slice(0, 6));
+  for (const m of liste.slice()) if (m.includes(':') && !m.includes('://')) liste.push(...m.split(':'));
   return [...new Set(liste)].filter((m) => m && m !== '-').flatMap(sansLien);
 }
 
 // Textes entre guillemets d'un code donné en ligne : node -e "readFileSync('.env')"
-const citations = (code) => [...code.slice(0, 50_000).matchAll(/['"`]([^'"`\n]{1,300})['"`]/g)].map((m) => m[1]).slice(0, 200);
+const citations = (code) => [...code.matchAll(/['"`]([^'"`\n]+)['"`]/g)].map((m) => m[1]);
 const estCode = (mot) => /['"`(]/.test(mot);
 
 // Points de départ de find, et présence d'un filtre autre que le type et la profondeur.

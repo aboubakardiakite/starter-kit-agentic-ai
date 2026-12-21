@@ -97,7 +97,7 @@ const NUAGE_LOCAL = /^(aws (configure|sso|eks update-kubeconfig)|gcloud (config|
 function changeNuage(nom, args) {
   const mots = args.filter((a, i) => !a.startsWith('-') && (!/^--?\w[^=]*$/.test(args[i - 1] ?? '') || NUAGE_DRAPEAU.test(args[i - 1])));
   if (NUAGE_LOCAL.test([nom, ...mots].join(' '))) return false;
-  const verbe = mots.slice(nom === 'aws' ? 1 : 0, 8).find((m) => NUAGE_LIT.test(m) || NUAGE_CHANGE.test(m)); // aws : le premier mot est le service
+  const verbe = mots.slice(nom === 'aws' ? 1 : 0).find((m) => NUAGE_LIT.test(m) || NUAGE_CHANGE.test(m)); // aws : le premier mot est le service
   return verbe !== undefined && !NUAGE_LIT.test(verbe);
 }
 
@@ -159,8 +159,8 @@ export function classer(nom, args, appel, entreeFichier) {
   if (CLIENTS(nom)) { const r = classerSql(nom, args, appel, entreeFichier); return r ? [r] : []; }
   const docker = lireDocker(nom, args);
   const base = docker ? ['docker', ...(docker.compose ? ['compose'] : []), docker.sous, ...docker.reste] : [nom, ...args];
-  const positionnels = base.slice(1).filter((a) => !a.startsWith('-')).slice(0, 12);
-  const signature = [base[0], ...positionnels].join(' ').slice(0, 400);
+  const positionnels = base.slice(1).filter((a) => !a.startsWith('-'));
+  const signature = [base[0], ...positionnels].join(' ');
   if (/^wrangler (.* )?d1 execute\b/.test(signature)) { const r = classerSql(nom, args, appel, entreeFichier); if (r) return [r]; }
   const resultat = [];
   const options = (...tests) => args.some((a) => tests.some((t) => t(a)));

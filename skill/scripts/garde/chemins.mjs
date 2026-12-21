@@ -6,7 +6,7 @@ import path from 'node:path';
 import { ETOILE, lettre, suit } from './motifs.mjs';
 
 const WINDOWS = process.platform === 'win32';
-const LIENS_MAX = 20;
+const LIENS_MAX = 64; // au-delà, le système refuse lui-même d'ouvrir le fichier
 const ABSOLU_WINDOWS = /^[A-Za-z]:[\\/]/;
 const REGENERABLES = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'coverage', '.next', '__pycache__']);
 
@@ -25,13 +25,14 @@ export function nomSecret(chemin) {
 
 export const nomModele = (chemin) => NOM_MODELE.test(barres(chemin).split('/').at(-1));
 
-const PROTEGES = ['.agentkit/politique.json', '.agentkit/garde', '.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', '.github/hooks', '.github/copilot/settings.json', '.github/copilot/settings.local.json'];
+const PROTEGES = ['.agentkit/politique.json', '.agentkit/garde', '.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.github/hooks', '.github/copilot/settings.json', '.github/copilot/settings.local.json'];
+const CODEX = /(^|\/)\.codex(\/(config\.toml|hooks\.json))?$/; // Codex lit ceux de chaque dossier, jusqu'à celui de la session
 const contient = (dossier, chemin) => chemin === dossier || chemin.startsWith(`${dossier}/`);
 
 // rel : chemin relatif à la racine. parents : vrai si toucher un dossier touche aussi son contenu (suppression, déplacement).
 export function estProtege(rel, parents) {
   const r = rel.toLowerCase();
-  return PROTEGES.some((p) => contient(p, r) || (parents && contient(r, p)));
+  return CODEX.test(r) || PROTEGES.some((p) => contient(p, r) || (parents && contient(r, p)));
 }
 
 // --- Résolution ---
@@ -93,6 +94,8 @@ export function estTemporaire(racine, abs) {
   const dossiers = [os.tmpdir(), ...(WINDOWS ? [] : ['/tmp', '/var/tmp'])].map((d) => reel(d));
   return dossiers.some((d) => relatif(d, racine) === null && relatif(d, abs));
 }
+
+export const tropGros = (abs, max) => (etat(abs)?.size ?? 0) > max;
 
 // Texte d'un fichier ordinaire et de taille bornée, sinon null. Un lien n'est pas suivi : il peut mener hors du projet, ou à un fichier sans fin.
 export function lireOrdinaire(fichier, max) {
@@ -185,8 +188,8 @@ const lireMotif = (segment) => segment.match(/\[[^][^\]]*\]|[^]/g).map((m) => (m
 // Un motif qui vise des fichiers cachés est comparé à des noms de secrets, présents ou non.
 export function motifSecret(mot) {
   const nom = mot.split(/[\\/]/).at(-1);
-  if (!nom.startsWith('.') || !estMotif(nom) || nom.length > 255 || NOM_MODELE.test(nom)) return false;
-  return ['.env', '.env.local'].some((s) => suit(lireMotif(nom), s));
+  if (!nom.startsWith('.') || !estMotif(nom) || NOM_MODELE.test(nom)) return false;
+  return nom.length > 255 || ['.env', '.env.local'].some((s) => suit(lireMotif(nom), s));
 }
 
 // Filtre de recherche (Grep) : contrairement au shell, « * » y couvre aussi les fichiers cachés.
