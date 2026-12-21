@@ -21,7 +21,7 @@ test('exemples du plan', () => {
 });
 
 test('forme exacte du résultat', () => {
-  assert.deepEqual(decouper('ls -a'), { appels: [{ mots: ['ls', '-a'], entree: '', redirections: [] }], douteux: false });
+  assert.deepEqual(decouper('ls -a'), { appels: [{ mots: ['ls', '-a'], entree: '', entreeInconnue: false, redirections: [] }], douteux: false });
   for (const t of ['', '   ', '\n\n', '# rm x', 'A=1']) assert.deepEqual(decouper(t), { appels: [], douteux: false });
 });
 
@@ -112,6 +112,17 @@ test('entrée reçue', () => {
   doute('cat <<EOF\nsans fin');
 });
 
+test('entrée inconnue : seulement un tube au contenu imprévisible', () => {
+  const inconnue = (t) => decouper(t).appels.filter((a) => /^(psql|mysql)$/.test(a.mots[0])).at(-1).entreeInconnue;
+  for (const t of ['cat drop.sql | psql', 'gunzip -c x | mysql', 'cat < drop.sql | psql', 'cat drop.sql | tee copie | psql', 'echo "$SQL" | psql', 'echo "$(cat x)" | psql', 'cat x | sudo psql',
+    'cat x | { psql; }', 'cat x | while read l; do psql -c "$l"; done', `cat x | bash -c 'psql'`, '(cat x) | psql', '(echo a; cat x) | psql', `echo 'DR\\x4fP' | psql`, 'cat <<EOF | psql\n$SQL\nEOF']) {
+    assert.equal(inconnue(t), true, t); doute(t, false);
+  }
+  for (const t of ['psql', 'psql -f drop.sql', 'cat drop.sql; psql', 'psql < drop.sql', 'echo "DROP" | psql', `echo '\\dt' | psql`, `printf 'DROP %s' x | psql`, 'psql <<EOF\nDROP\nEOF', 'psql <<EOF\n$SQL\nEOF',
+    'cat <<EOF | psql\nDROP\nEOF', 'cat x | psql <<< "DROP"', 'cat x | psql < y', '(echo "DROP") | psql', `bash -c 'echo DROP' | psql`, 'echo DROP | cat | psql', 'echo x | xargs psql']) assert.equal(inconnue(t), false, t);
+  assert.equal(decouper('cat drop.sql | psql').appels[0].entreeInconnue, false);
+});
+
 test('redirections', () => {
   const redir = (t) => decouper(t).appels[0].redirections;
   assert.deepEqual(redir('ls >a 2>>b <c &>d >|e'), ['a', 'b', 'c', 'd', 'e']);
@@ -120,7 +131,7 @@ test('redirections', () => {
   assert.deepEqual(mots('ls 2>&1 -a'), [['ls', '-a']]);
   assert.deepEqual(redir('while read l; do echo $l; done < .env'), ['.env']);
   assert.deepEqual(redir('bash -c "cat" < .env'), ['.env']);
-  assert.deepEqual(decouper('> .env').appels, [{ mots: [':'], entree: '', redirections: ['.env'] }]);
+  assert.deepEqual(decouper('> .env').appels, [{ mots: [':'], entree: '', entreeInconnue: false, redirections: ['.env'] }]);
   assert.deepEqual(decouper('echo "$(< .env)"').appels.at(-1).redirections, ['.env']);
 });
 

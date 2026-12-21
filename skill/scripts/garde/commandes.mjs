@@ -46,12 +46,13 @@ function decoder(texte) {
 }
 
 // texte : valeur du mot, substitutions laissées telles quelles. script : pareil, mais les substitutions y sont neutralisées
-// pour ne pas être relues une seconde fois. nu : nombre de caractères de tête sans guillemets ni échappement.
+// pour ne pas être relues une seconde fois. nu : nombre de caractères de tête sans guillemets ni échappement ; cite : le mot en contient.
 const nouveauMot = () => ({ texte: '', script: '', nu: 0, cite: false, variable: false, motif: false, liste: false, sous: [] });
 const motSimple = (texte, script = texte, variable = false) => ({ ...nouveauMot(), texte, script, variable, cite: true });
-const estNu = (mot, texte) => mot.texte === texte && mot.nu === texte.length && !mot.cite;
+const estNu = (mot, texte) => mot.texte === texte && !mot.cite;
 function ajouter(mot, texte, nu = false) {
-  if (nu && !mot.cite && mot.nu === mot.texte.length) mot.nu += texte.length;
+  if (!nu) mot.cite = true;
+  if (!mot.cite) mot.nu += texte.length;
   mot.texte += texte; mot.script += texte;
 }
 
@@ -60,27 +61,30 @@ class Lecteur {
 
   douter() { this.etat.douteux = true; }
 
-  // --- Mots ---
+  // Texte brut entre le délimiteur courant et le suivant ; `echappable` : une barre protège le caractère qui la suit.
+  lireJusqua(delimiteur, echappable) {
+    const debut = this.i + 1; let j = debut;
+    while (j < this.t.length && this.t[j] !== delimiteur) j += echappable && this.t[j] === '\\' ? 2 : 1;
+    if (j >= this.t.length) this.douter();
+    this.i = Math.min(j + 1, this.t.length);
+    return this.t.slice(debut, j);
+  }
 
   lireMot() {
     const mot = nouveauMot(); const { t } = this; const debut = this.i;
     let accolade = 0;
     while (this.i < t.length) {
       const c = t[this.i]; const suivant = t[this.i + 1];
-      if (c === '(' && AFFECTATION.exec(mot.texte)?.[0] === mot.texte && mot.nu === mot.texte.length && this.profondeur < IMBRICATION_MAX) { this.lireTableau(mot); continue; }
+      if (c === '(' && AFFECTATION.exec(mot.texte)?.[0] === mot.texte && !mot.cite && this.profondeur < IMBRICATION_MAX) { this.imbriquer(() => this.lireTableau(mot)); continue; }
       if (' \t\n;&|()'.includes(c) || (c === '\r' && suivant === '\n')) break;
       if (c === '<' || c === '>') {
         if (suivant !== '(' || this.i !== debut) break;
         if (this.profondeur >= IMBRICATION_MAX) { this.douter(); this.i += 1; break; } // la suite est lue à plat
-        this.i += 2; this.substituer(mot, debut, () => this.imbriquer(')'));
-      } else if (c === "'") {
-        mot.cite = true;
-        const fin = t.indexOf("'", this.i + 1);
-        if (fin < 0) this.douter();
-        ajouter(mot, t.slice(this.i + 1, fin < 0 ? t.length : fin)); this.i = fin < 0 ? t.length : fin + 1;
-      } else if (c === '"') { mot.cite = true; this.i += 1; this.lireEtendu(mot, '"'); }
+        this.i += 2; this.substituer(mot, debut, () => this.imbriquer(() => this.lireListe(')')));
+      } else if (c === "'") ajouter(mot, this.lireJusqua("'"));
+      else if (c === '"') { mot.cite = true; this.i += 1; this.lireEtendu(mot, '"'); }
       else if (c === '\\') this.lireEchappement(mot);
-      else if (c === '$' && suivant === "'") this.lireAnsi(mot);
+      else if (c === '$' && suivant === "'") { this.i += 1; ajouter(mot, decoder(this.lireJusqua("'", true))); }
       else if (c === '$' && suivant === '"') this.i += 1;
       else if (c === '$' || c === '`') this.lireExpansion(mot, false);
       else {
@@ -101,17 +105,10 @@ class Lecteur {
     if (suivant === undefined) { this.douter(); return; }
     // Une barre au milieu d'un mot peut être un chemin Windows : « C:\ » est gardé, le reste est ambigu.
     if (mot.texte && /[\w.;|&]/.test(suivant)) {
-      if (/^[A-Za-z]:/.test(mot.texte) && /[\w.]/.test(suivant)) { ajouter(mot, `\\${suivant}`); mot.cite = true; return; }
+      if (/^[A-Za-z]:/.test(mot.texte) && /[\w.]/.test(suivant)) { ajouter(mot, `\\${suivant}`); return; }
       this.douter();
     }
-    mot.cite = true; ajouter(mot, suivant);
-  }
-
-  lireAnsi(mot) {
-    const debut = this.i + 2; let j = debut;
-    while (j < this.t.length && this.t[j] !== "'") j += this.t[j] === '\\' ? 2 : 1;
-    if (j >= this.t.length) this.douter();
-    mot.cite = true; ajouter(mot, decoder(this.t.slice(debut, j))); this.i = j + 1;
+    ajouter(mot, suivant);
   }
 
   // Texte où seules les expansions comptent : guillemets doubles, heredoc et arithmétique (fin = null).
@@ -133,11 +130,11 @@ class Lecteur {
     mot.texte += this.t.slice(debut, this.i); mot.script += '$SUBSTITUTION';
   }
 
-  imbriquer(fin) {
+  imbriquer(lire) {
     this.profondeur += 1;
-    const noeuds = this.lireListe(fin);
+    const resultat = lire();
     this.profondeur -= 1;
-    return noeuds;
+    return resultat;
   }
 
   lireExpansion(mot, entreGuillemets) {
@@ -145,28 +142,24 @@ class Lecteur {
     const trop = this.profondeur >= IMBRICATION_MAX;
     if (t[debut] === '`') {
       if (trop) { this.douter(); mot.cite = true; this.i += 1; return; }
-      let j = debut + 1;
-      while (j < t.length && t[j] !== '`') j += t[j] === '\\' ? 2 : 1;
-      if (j >= t.length) this.douter();
-      const interieur = t.slice(debut + 1, j).replace(entreGuillemets ? /\\([$`\\"])/g : /\\([$`\\])/g, '$1');
-      this.i = Math.min(j + 1, t.length);
+      const interieur = this.lireJusqua('`', true).replace(entreGuillemets ? /\\([$`\\"])/g : /\\([$`\\])/g, '$1');
       this.substituer(mot, debut, () => new Lecteur(interieur, this.etat, this.profondeur + 1).lireListe(null));
       return;
     }
     const c = t[debut + 1];
     if (c === '\\' && t[debut + 2] === '\n') this.douter(); // « $ », fin de ligne échappée, « ( » : substitution pour certains shells
-    if (trop && (c === '(' || c === '{')) { this.douter(); mot.cite = true; ajouter(mot, '$'); this.i += 1; return; }
+    if (trop && (c === '(' || c === '{')) { this.douter(); ajouter(mot, '$'); this.i += 1; return; }
     if (c === '(') {
       const fin = t[debut + 2] === '(' ? this.finArithmetique(debut + 3) : -1;
       if (fin >= 0) this.substituer(mot, debut, () => this.lireArithmetique(debut + 3, fin));
-      else { this.i += 2; this.substituer(mot, debut, () => this.imbriquer(')')); }
+      else { this.i += 2; this.substituer(mot, debut, () => this.imbriquer(() => this.lireListe(')'))); }
     } else if (c === '{') {
-      if (/[\s|]/.test(t[debut + 2] ?? '')) { this.douter(); this.i += t[debut + 2] === '|' ? 3 : 2; this.substituer(mot, debut, () => this.imbriquer('}')); } // ${ cmd; } de ksh et bash 5.3
-      else this.lireParametre(mot, entreGuillemets);
+      if (/[\s|]/.test(t[debut + 2] ?? '')) { this.douter(); this.i += t[debut + 2] === '|' ? 3 : 2; this.substituer(mot, debut, () => this.imbriquer(() => this.lireListe('}'))); } // ${ cmd; } de ksh et bash 5.3
+      else this.imbriquer(() => this.lireParametre(mot, entreGuillemets));
     } else {
       const nom = /[\w@*#?$!-]/.test(c ?? '') ? (this.nomEn(debut + 1) || c) : '';
       if (nom) { mot.variable = true; this.utiliser(nom); }
-      mot.cite = true; ajouter(mot, `$${nom}`); this.i = debut + 1 + nom.length;
+      ajouter(mot, `$${nom}`); this.i = debut + 1 + nom.length;
     }
   }
 
@@ -179,20 +172,16 @@ class Lecteur {
     const { t } = this; const debut = this.i; const interne = nouveauMot();
     this.i += 2;
     this.utiliser(this.nomEn(/[!#]/.test(t[this.i] ?? '') ? this.i + 1 : this.i));
-    this.profondeur += 1;
     while (this.i < t.length && t[this.i] !== '}') {
       const c = t[this.i];
       if (c === '\\') this.i += 2;
       else if (c === '"') { this.i += 1; this.lireEtendu(interne, '"'); }
       else if (c === "'") {
         // Entre guillemets doubles, l'apostrophe est tantôt un caractère, tantôt un guillemet selon l'opérateur.
-        const fin = entreGuillemets ? -1 : t.indexOf("'", this.i + 1);
-        if (fin < 0) this.douter();
-        this.i = fin < 0 ? this.i + 1 : fin + 1;
+        if (entreGuillemets) { this.douter(); this.i += 1; } else this.lireJusqua("'");
       } else if (c === '$' || c === '`') this.lireExpansion(interne, entreGuillemets);
       else this.i += 1;
     }
-    this.profondeur -= 1;
     if (this.i >= t.length) this.douter();
     this.i = Math.min(this.i + 1, t.length);
     mot.cite = true; mot.variable = true; mot.sous.push(...interne.sous);
@@ -222,20 +211,19 @@ class Lecteur {
   }
 
   lireTableau(mot) {
-    this.i += 1; this.profondeur += 1; mot.cite = true; mot.variable = true;
+    this.i += 1; mot.cite = true; mot.variable = true;
     while (this.i < this.t.length) {
       this.sauterBlancs();
       const c = this.t[this.i];
-      if (c === ')') { this.i += 1; this.profondeur -= 1; return; }
+      if (c === ')') { this.i += 1; return; }
       if (c === '\n') this.finirLigne();
       else if (c === '#') this.sauterCommentaire();
       else { const avant = this.i; mot.sous.push(...this.lireMot().sous); if (this.i === avant) break; }
     }
-    this.profondeur -= 1;
     this.douter();
   }
 
-  // --- Blancs, lignes et heredocs ---
+  lireOperateur(motif) { motif.lastIndex = this.i; const [signe] = motif.exec(this.t); this.i += signe.length; return signe; }
 
   sauterBlancs() {
     for (;;) {
@@ -262,7 +250,6 @@ class Lecteur {
       if (!trouve) this.douter();
       if (h.cite) ajouter(h.mot, corps);
       else new Lecteur(corps, this.etat, this.profondeur + 1).lireEtendu(h.mot, null);
-      h.lu = true;
     }
   }
 
@@ -273,25 +260,18 @@ class Lecteur {
     let delimiteur = ''; let cite = false;
     while (this.i < this.t.length && !/[\s;&|()<>]/.test(this.t[this.i])) {
       const c = this.t[this.i];
-      if (c === "'" || c === '"') {
-        cite = true;
-        const fin = this.t.indexOf(c, this.i + 1);
-        if (fin < 0) this.douter();
-        delimiteur += this.t.slice(this.i + 1, fin < 0 ? this.t.length : fin); this.i = fin < 0 ? this.t.length : fin + 1;
-      } else if (c === '\\') { cite = true; delimiteur += this.t[this.i + 1] ?? ''; this.i += 2; }
+      if (c === "'" || c === '"') { cite = true; delimiteur += this.lireJusqua(c); }
+      else if (c === '\\') { cite = true; delimiteur += this.t[this.i + 1] ?? ''; this.i += 2; }
       else { delimiteur += c; this.i += 1; }
     }
     if (!delimiteur && !cite) this.douter();
     const mot = nouveauMot();
-    this.heredocs.push({ delimiteur, cite, tabulations, mot, lu: false });
+    this.heredocs.push({ delimiteur, cite, tabulations, mot });
     noeud.flux = { mot, suffixe: '' }; noeud.motsLies.push(mot);
   }
 
   lireRedirection(noeud) {
-    const op = /&>>?|<<<|<<|<>|<&|<|>>|>\||>&|>/y;
-    op.lastIndex = this.i;
-    const signe = op.exec(this.t)[0];
-    this.i += signe.length;
+    const signe = this.lireOperateur(/&>>?|<<<|<<|<>|<&|<|>>|>\||>&|>/y);
     if (signe === '<<') { this.lireHeredoc(noeud); return; }
     this.sauterBlancs();
     const mot = this.lireMot();
@@ -303,13 +283,11 @@ class Lecteur {
     if (signe === '<' || signe === '<>') noeud.flux = { fichier: true };
   }
 
-  // --- Commandes ---
-
   // Rend les nœuds jusqu'à `fin` (')', '}' ou null pour tout lire). Un nœud est une commande, ou l'ouverture ou la fermeture d'un groupe.
   lireListe(fin) {
     const { t } = this; const noeuds = []; const pile = [];
     let parentheses = 0; let tube = null; let ferme = null; let noeud; let enTete;
-    const nouveau = () => { noeud = { mots: [], redirections: [], flux: null, motsLies: [], source: null, sortie: null }; enTete = ''; };
+    const nouveau = () => { noeud = { mots: [], redirections: [], flux: null, motsLies: [] }; enTete = ''; };
     nouveau();
     const finir = (separateur) => {
       const vide = !noeud.mots.length && !noeud.motsLies.length && !noeud.redirections.length;
@@ -327,12 +305,12 @@ class Lecteur {
         if (enTete) { noeud.motsLies.push(...noeud.mots); noeud.mots = []; }
         noeud.source = tube; noeuds.push(noeud); dernier = noeud;
       }
-      if (separateur === '|') tube = dernier ?? { mots: [] };
+      if (separateur === '|') tube = dernier ?? {};
       else if (!(separateur === '\n' && vide && !ferme)) tube = null;
       ferme = null; nouveau();
     };
     const ouvrir = (type) => {
-      const groupe = { type, parent: pile.at(-1) ?? null, source: tube, redirections: [], motsLies: [], flux: null, debut: 0, fin: 0 };
+      const groupe = { type, source: tube, redirections: [], motsLies: [], flux: null, debut: 0, fin: 0 };
       if (type === '(') parentheses += 1;
       pile.push(groupe); noeuds.push({ ouvre: groupe }); tube = null; ferme = null; nouveau();
     };
@@ -343,7 +321,7 @@ class Lecteur {
       if (groupe.type === '(') parentheses -= 1;
       noeuds.push({ ferme: groupe }); ferme = groupe;
     };
-    const auDebut = () => noeud.mots.length === 0 || (estNu(noeud.mots[0], 'time') && noeud.mots.slice(1, 3).every((m) => estNu(m, '-p')) && noeud.mots.length < 3);
+    const auDebut = () => noeud.mots.length === 0 || (estNu(noeud.mots[0], 'time') && (noeud.mots.length === 1 || (noeud.mots.length === 2 && estNu(noeud.mots[1], '-p'))));
     const terminer = () => { finir(';'); if (pile.length) this.douter(); return noeuds; };
 
     while (this.i < t.length) {
@@ -366,23 +344,19 @@ class Lecteur {
         this.i += 1; ouvrir('(');
       } else if (deux === '&>' || ((c === '<' || c === '>') && t[this.i + 1] !== '(')) this.lireRedirection(noeud);
       else if (c === ';' || c === '&' || c === '|') {
-        const separateur = /;;&|;;|;&|;|&&|&|\|\||\|&|\|/y;
-        separateur.lastIndex = this.i;
-        const s = separateur.exec(t)[0];
-        this.i += s.length;
+        const s = this.lireOperateur(/;;&|;;|;&|;|&&|&|\|\||\|&|\|/y);
         finir(s === '|&' ? '|' : s);
         if (/^;[;&]/.test(s)) { if (pile.at(-1)?.type === 'case') this.lireMotifCase(noeud); else this.douter(); }
       } else {
         const debut = this.i; const mot = this.lireMot();
         if (this.i === debut) { this.douter(); this.i += 1; continue; }
         if (/[<>]/.test(t[this.i] ?? '') && t[this.i + 1] !== '(' && !mot.cite && /^(\d+|\{\w+\})$/.test(mot.texte)) continue; // 2>, {fd}>
-        const cle = !mot.cite && mot.nu === mot.texte.length ? mot.texte : '';
+        const cle = mot.cite ? '' : mot.texte;
         if (cle === '}' && pile.at(-1)?.type === '{') { fermer(); continue; }
         if (cle === '}' && fin === '}' && !pile.length) return terminer();
         if (enTete === 'fonction') { nouveau(); continue; }
         if (cle === '{' && !auDebut()) { this.douter(); finir(';'); ouvrir('{'); continue; } // bloc PowerShell, ou coproc NOM { …
-        if (cle === 'do' && enTete === 'for' && noeud.mots.length === 1) { finir(';'); continue; }
-        if (cle === 'in' && enTete === 'case' && noeud.mots.length === 1) { finir(';'); this.lireMotifCase(noeud); continue; }
+        if (noeud.mots.length === 1 && ((cle === 'do' && enTete === 'for') || (cle === 'in' && enTete === 'case'))) { finir(';'); if (cle === 'in') this.lireMotifCase(noeud); continue; }
         if (auDebut() && !enTete) {
           if (OUVRANTS.has(cle)) { ouvrir(cle); if (['for', 'select', 'case'].includes(cle)) enTete = cle; continue; }
           if (FERMANTS.has(cle)) { fermer(); continue; }
@@ -392,8 +366,7 @@ class Lecteur {
         noeud.mots.push(mot);
       }
     }
-    if (fin) this.douter();
-    if (this.heredocs.some((h) => !h.lu)) this.douter();
+    if (fin || this.heredocs.length) this.douter();
     return terminer();
   }
 
@@ -442,6 +415,8 @@ class Lecteur {
 
 // --- Interprétation ---
 
+// Texte reçu ou écrit par un programme. sur : contenu complet et exact ; previsible : assez connu pour être jugé sans être
+// rejoué (groupe d'une seule commande) ; tube : reçu par un tube.
 const INCONNU = { texte: '', script: '', sur: false };
 const borner = (e) => (e.texte.length + e.script.length > TEXTE_MAX ? { texte: e.texte.slice(0, TEXTE_MAX), script: e.script.slice(0, TEXTE_MAX), sur: false } : e);
 const joindre = (mots) => ({ texte: mots.map((m) => m.texte).join(' '), script: mots.map((m) => m.script).join(' '), sur: !mots.some((m) => m.variable) });
@@ -465,13 +440,13 @@ class Interprete {
     const entreeDe = (n) => {
       if (n.flux?.fichier) return INCONNU;
       if (n.flux) return borner({ texte: n.flux.mot.texte + n.flux.suffixe, script: n.flux.mot.script + n.flux.suffixe, sur: !n.flux.mot.variable });
-      if (n.source) return n.source.debut === undefined ? n.source.sortie ?? INCONNU : this.sortieGroupe(n.source);
+      if (n.source) return { ...(n.source.debut === undefined ? n.source.sortie ?? INCONNU : this.sortieGroupe(n.source)), tube: true };
       return ouverts.length ? ouverts.at(-1).entree : entree;
     };
     const annexes = (n, premier) => {
       if (n.redirections.length) {
         if (appels.length > premier) appels[premier].redirections.push(...n.redirections);
-        else appels.push({ mots: [':'], entree: '', redirections: [...n.redirections], sortie: INCONNU }); // « > f » vide f sans programme
+        else appels.push({ mots: [':'], entree: '', entreeInconnue: false, redirections: [...n.redirections], sortie: INCONNU }); // « > f » vide f sans programme
       }
       for (const m of [...(n.mots ?? []), ...n.motsLies]) for (const s of m.sous) this.parcourir(s, null, niveau);
     };
@@ -488,15 +463,16 @@ class Interprete {
     }
   }
 
-  // Sortie d'un groupe : les textes connus de ses commandes, jamais garantis complets.
+  // Textes connus des commandes d'un groupe, jamais sûrs : l'ordre, les conditions et les boucles ne sont pas rejoués.
   sortieGroupe(groupe) {
     let texte = ''; let script = '';
     for (let k = groupe.debut; k < groupe.fin && texte.length < TEXTE_MAX; k += 1) { const s = this.etat.appels[k].sortie; texte += s.texte; script += s.script; }
-    return borner({ texte, script, sur: false });
+    const seul = groupe.fin - groupe.debut === 1 ? this.etat.appels[groupe.debut].sortie : INCONNU;
+    return { ...borner({ texte, script, sur: false }), previsible: seul.sur || seul.previsible };
   }
 
   emettre(mots, entree, sortie = INCONNU) {
-    this.etat.appels.push({ mots: [nomDe(mots[0]), ...mots.slice(1).map((m) => m.texte)], entree: entree?.texte ?? '', redirections: [], sortie });
+    this.etat.appels.push({ mots: [nomDe(mots[0]), ...mots.slice(1).map((m) => m.texte)], entree: entree?.texte ?? '', entreeInconnue: Boolean(entree?.tube && !entree.sur && !entree.previsible), redirections: [], sortie });
     return sortie;
   }
 
@@ -510,17 +486,18 @@ class Interprete {
       if (option === '--') { i += 1; break; }
       if (option === '-' && nom === 'env') continue;
       if (!/^-./s.test(option)) break;
+      const suivant = (valeur) => { if (valeur) return motSimple(valeur); i += 1; return mots[i]; };
       if (option.startsWith('--') && !(regle.drapeau ?? '').includes('-')) {
         const [, long, valeur] = /^--([^=]*)=?([^]*)$/.exec(option);
         if (dans(longs.inerte, long)) return null;
-        if (dans(longs.valeur, long)) { if (!option.includes('=')) i += 1; lues.set(long, option.includes('=') ? motSimple(valeur) : mots[i]); }
+        if (dans(longs.valeur, long)) lues.set(long, option.includes('=') ? motSimple(valeur) : suivant());
         else { if (!dans(longs.drapeau, long)) this.douter(); lues.set(long, motSimple(valeur)); }
         continue;
       }
       for (let k = 1; k < option.length; k += 1) {
         const lettre = option[k]; const reste = option.slice(k + 1);
         if ((regle.inerte ?? '').includes(lettre)) return null;
-        if ((regle.valeur ?? '').includes(lettre)) { if (!reste) i += 1; lues.set(lettre, reste ? motSimple(reste) : mots[i]); break; }
+        if ((regle.valeur ?? '').includes(lettre)) { lues.set(lettre, suivant(reste)); break; }
         if ((regle.attache ?? '').includes(lettre)) { lues.set(lettre, motSimple(reste)); break; }
         if (!(regle.drapeau ?? '').includes(lettre)) this.douter();
         lues.set(lettre, null);
@@ -550,7 +527,7 @@ class Interprete {
       const scinde = suite?.lues.get('S') ?? suite?.lues.get('split-string');
       if (nom === 'env' && scinde) { this.relireDouteux([scinde, ...mots.slice(suite.i)], entree, niveau); return INCONNU; }
       const recus = nom === 'xargs' && suite ? this.argumentsXargs(mots, suite.i, suite.lues, entree) : null;
-      if (recus) { mots = [...mots.slice(0, suite.i), ...recus]; entree = { ...entree, sur: false }; }
+      if (recus) { mots = [...mots.slice(0, suite.i), ...recus]; entree = { ...entree, sur: false, tube: false }; }
       if (!suite || suite.i >= mots.length) {
         if (suite && ['sudo', 'doas'].includes(nom)) this.douter(); // sudo -s lit ses commandes sur l'entrée
         return this.emettre(mots.slice(i), entree);
@@ -618,9 +595,8 @@ class Interprete {
       if (!/^-(exec|execdir|ok|okdir)$/.test(mots[i].texte)) continue;
       let fin = i + 1;
       while (fin < mots.length && mots[fin].texte !== ';' && !(mots[fin].texte === '+' && mots[fin - 1].texte === '{}')) fin += 1;
-      if (fin === mots.length) this.douter();
-      if (niveau >= RELECTURE_MAX) this.douter();
-      else if (fin > i + 1) this.executer(mots.slice(i + 1, fin), null, niveau + 1);
+      if (fin === mots.length || niveau >= RELECTURE_MAX) this.douter();
+      if (fin > i + 1 && niveau < RELECTURE_MAX) this.executer(mots.slice(i + 1, fin), null, niveau + 1);
       i = fin;
     }
     return INCONNU;
@@ -628,14 +604,13 @@ class Interprete {
 
   // Texte écrit sur la sortie par les programmes dont le résultat est prévisible.
   sortieDe(nom, args, entree) {
-    if (nom === 'cat' && args.every((a) => /^-/.test(a.texte))) return entree ?? INCONNU;
-    if (nom === 'tee') return entree ?? INCONNU;
+    if (nom === 'tee' || (nom === 'cat' && args.every((a) => /^-/.test(a.texte)))) return entree ?? INCONNU;
     if (nom === 'echo') {
       let i = 0; let options = '';
       while (i < args.length && /^-[neE]+$/.test(args[i].texte)) { options += args[i].texte; i += 1; }
       const s = joindre(args.slice(i));
       if (options.includes('e')) { s.texte = decoder(s.texte); s.script = decoder(s.script); }
-      else if (s.texte.includes('\\') && !options.includes('E')) s.sur = false; // sh et zsh décodent, bash non
+      else if (!options.includes('E') && decoder(s.texte) !== s.texte) s.sur = false; // sh et zsh décodent, bash non
       return borner({ texte: `${s.texte}\n`, script: `${s.script}\n`, sur: s.sur });
     }
     if (nom === 'printf' && args.length) {
@@ -664,7 +639,7 @@ class Interprete {
 
 /**
  * @param {string} texte commande telle que reçue
- * @returns {{ appels: { mots: string[], entree: string, redirections: string[] }[], douteux: boolean }}
+ * @returns {{ appels: { mots: string[], entree: string, entreeInconnue: boolean, redirections: string[] }[], douteux: boolean }}
  */
 export function decouper(texte) {
   const etat = { appels: [], douteux: false, affectees: new Set(), arithmetiques: 0 };
@@ -673,5 +648,5 @@ export function decouper(texte) {
   } catch {
     etat.douteux = true; // un garde-fou ne doit jamais tomber en panne sur une commande
   }
-  return { appels: etat.appels.map(({ mots, entree, redirections }) => ({ mots, entree, redirections })), douteux: etat.douteux };
+  return { appels: etat.appels.map(({ sortie, ...appel }) => appel), douteux: etat.douteux };
 }
