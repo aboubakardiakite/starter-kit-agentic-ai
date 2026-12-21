@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { correspondTexte } from './motifs.mjs';
-import { GESTIONNAIRE_VALEUR, finOptions, lireDocker, parmi } from './programmes.mjs';
+import { GESTIONNAIRE_VALEUR, finOptions, lireDocker, lireGcloudCompute, parmi } from './programmes.mjs';
 import { existe, lireOrdinaire, racineDepot, tropGros } from './chemins.mjs';
 
 const JAMAIS = () => false;
@@ -27,6 +27,7 @@ const SIMPLES = {
   bundle: { sous: ['exec'] }, poetry: { sous: ['run'] }, pipenv: { sous: ['run'] }, uv: { sous: ['run'], valeur: parmi('--with --python -p --project --directory --extra --group --env-file') },
   corepack: { sous: null }, call: { sous: null }, shx: { sous: null }, busybox: { sous: null },
   'cross-env': { sous: null }, 'cross-env-shell': { sous: null }, dotenv: { sous: null, valeur: parmi('-e -v -c') }, 'env-cmd': { sous: null, valeur: parmi('-f --file -e --environments') },
+  sshpass: { sous: null, valeur: parmi('-p -f -d -P') }, // sshpass -p x ssh hote "…" : la commande interne est jugée, le mot de passe n'est pas lu
 };
 
 // Script donné par -c, --command ou --command=. null s'il est absent.
@@ -77,6 +78,12 @@ export function deballer(nom, args, entree = '') {
     i += finOptions(args.slice(i), sshValeur); // options après l'hôte
     // ssh joint les mots, l'autre machine les relit ; sans commande, elle lit l'entrée.
     return { avant: args.slice(0, i), texte: args.slice(i).join(' ') || entree, distant: true, machine: true };
+  }
+  if (nom === 'gcloud') { // gcloud compute ssh vm --command "…" vaut ssh vm "…" ; les mots après « -- » vont à ssh
+    const g = lireGcloudCompute(args);
+    if (g?.sous !== 'ssh') return null;
+    const commande = scriptDonne(g.avant, /(?!)/); const hote = g.mots[0] ?? 'hote';
+    return { ...deballer('ssh', commande === null ? [hote, ...g.apres] : [...g.apres, hote, commande], entree), avant: [] };
   }
   if (nom === 'su' || nom === 'fish') {
     const script = scriptDonne(args);

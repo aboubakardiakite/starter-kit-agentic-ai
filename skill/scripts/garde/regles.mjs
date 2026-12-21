@@ -5,7 +5,7 @@ import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
 import { developper, dossierRegenerable, dossierSecret, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { creerValeurs, definitions, effetsProprietes, motsMavenArgs, nomsTransmis, outilJava, remplacerObjectifs } from './java.mjs';
-import { INTERPRETES, classer, classerCibles, lireDocker, lireGit, parmi } from './programmes.mjs';
+import { INTERPRETES, classer, classerCibles, estDistant, lireDocker, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, consulte, creeDepuisModele, deplaceSesSources, donneUneCle, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lanceurJava, lireScript, resoudreDossiers } from './lanceurs.mjs';
 import { CARACTERES_MAX, jugerFichiersLances, jugerScript } from './scripts.mjs';
@@ -404,7 +404,8 @@ class Juge {
     }
     if (nom === 'rsync' && args.some((a) => a.startsWith('--del'))) {
       const cible = args.filter((a) => !a.startsWith('-')).at(-1) ?? '';
-      if (/^[^/\\]{2,}:/.test(cible)) this.signaler('suppression', 'suppression de fichiers par rsync sur une autre machine'); else this.supprimer(`${cible}/`, ctx);
+      // hote:x, même d'une seule lettre hors Windows
+      if (estDistant(cible)) this.signaler('suppression', 'suppression de fichiers par rsync sur une autre machine'); else this.supprimer(`${cible}/`, ctx);
       return;
     }
     if (!SUPPRIME(nom)) return;

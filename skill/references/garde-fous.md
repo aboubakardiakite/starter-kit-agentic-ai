@@ -44,7 +44,7 @@ Dans Codex, un outil MCP non déclaré est inutilisable. `parOutil: { "codex": {
 ### Ce qui passe sans question
 - Supprimer `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `.next` ou `__pycache__`, si le projet est un dépôt Git et que le dossier y est ignoré par une ligne simple de `.gitignore`.
 - Lire un modèle comme `.env.example`, ou le copier vers un `.env` qui n'existe pas encore (`cp .env.example .env`). Écrire ou modifier un `.env` avec un éditeur ou une redirection est bloqué.
-- Lire sur une autre machine (`ssh serveur "tail -50 app.log"`) ou en rapporter un fichier (`scp serveur:app.log .`). Toute autre commande envoyée par `ssh` demande, sauf si `ssh` est lancé par un autre outil (voir « Ce que le contrôle ne voit pas »).
+- Lire sur une autre machine (`ssh serveur "tail -50 app.log"`) ou en rapporter un fichier (`scp serveur:app.log .`). Toute autre commande envoyée par `ssh`, `sshpass` ou `gcloud compute ssh` demande. Lancée par un autre outil, elle n'est pas vue (voir « Ce que le contrôle ne voit pas »).
 - `git push --dry-run`, sauf dans Claude Code : sa règle native `Bash(git push *)`, posée par le kit, demande encore.
 - `git commit`, les tests, les builds. Pour `npm run <script>` et les scripts shell du projet, c'est le contenu du script qui est jugé.
 
@@ -106,7 +106,7 @@ Cette liste sert à prévenir l'utilisateur, jamais à agir. Avant une action de
 | Une recette de Makefile : seul le nom de la cible est jugé | `make clean` |
 | Une recherche dans tout le projet, qui peut afficher un secret | `grep -r CLE .` |
 | Une commande qui affiche des clés sans les nommer | `node -p process.env`, `docker compose config`, `vercel env pull`, `echo $PGPASSWORD` |
-| Une connexion lancée par `sshpass` ou `gcloud compute` | `sshpass -e ssh serveur "rm -rf /var/www"`, `gcloud compute scp dist serveur:/app` |
+| Une commande envoyée à une autre machine par un autre outil que `ssh`, `scp`, `rsync`, `sshpass` ou `gcloud compute` | `autossh -M 0 serveur "rm -rf /var/www"`, `vagrant ssh -c "rm -rf /var/www"` |
 | La copie de tout un dossier d'identifiants autre que `~/.aws`, `~/.ssh` ou `~/.kube` | `cp -r ~/.docker /tmp`, `tar czf x.tgz ~/.config/gh` |
 | Une copie vers une destination donnée par une variable inconnue | `rsync -a src/ "$DEST"` |
 | Les objectifs écrits dans `.mvn/maven.config` | `mvn test` |

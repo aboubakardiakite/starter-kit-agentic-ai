@@ -104,6 +104,16 @@ function changeNuage(nom, args) {
   return verbe !== undefined && !NUAGE_LIT.test(verbe);
 }
 
+// gcloud compute ssh ou scp : { sous, mots (sans options ni leurs valeurs), avant (options et mots avant « -- »), apres (pour ssh) }, ou null.
+const GCLOUD_VALEUR = parmi('--zone --project --account --configuration --format --verbosity --flatten --impersonate-service-account --billing-project --flags-file --trace-token --access-token-file --command --container --ssh-flag --scp-flag --ssh-key-file --strict-host-key-checking --port --ssh-key-expiration --ssh-key-expire-after --network --region --dest-group --zone-filter');
+export function lireGcloudCompute(args) {
+  const fin = args.indexOf('--'); const avant = fin < 0 ? args : args.slice(0, fin);
+  const mots = avant.filter((a, i) => !/^-./.test(a) && !(GCLOUD_VALEUR(avant[i - 1] ?? '') && !avant[i - 1].includes('=')));
+  const k = /^(alpha|beta)$/.test(mots[0]) ? 1 : 0;
+  if (mots[k] !== 'compute' || !/^(ssh|scp)$/.test(mots[k + 1])) return null;
+  return { sous: mots[k + 1], mots: mots.slice(k + 2), avant, apres: fin < 0 ? [] : args.slice(fin + 1) };
+}
+
 // make, just, task, rake : la recette n'est pas lue, seul le nom de la cible est jugé.
 const CIBLE_VALEUR = parmi('-C --directory -f --file --makefile -I -d --dir -t --taskfile --justfile --working-directory');
 const MOT_BASE = /(^|[^a-z])(db|bdd|base|databases?|postgres(ql)?|pg|mysql|mariadb|sqlite|mongo(db)?|redis|schema|prisma)(?![a-z])|db(?![a-z])|(^|[^a-z])db(?=drop|reset|migrate|seed)/;
@@ -135,7 +145,7 @@ function publiePaquet(nom, args) {
 
 // Copie dont la destination est une autre machine : hote:chemin, hote::module, rsync://hote. Sous Windows, « c: » est un disque.
 const COPIE_VALEUR = { scp: /^-[a-zA-Z0-9]*[cDFiJloPSX]$/, rsync: /^(-[a-zA-Z]*[efBTM]|--(rsh|rsync-path|exclude|include|filter|exclude-from|include-from|files-from|log-file|bwlimit|port|password-file|timeout|partial-dir|temp-dir|backup-dir|suffix|chmod|chown|out-format|info|max-size|min-size|link-dest|compare-dest|copy-dest))$/ };
-const estDistant = (mot) => /^(rsync|scp):\/\/|^\[[\da-f:.]+\]:|^[^/\\:]+:/i.test(mot) && !(process.platform === 'win32' && /^[a-z]:/i.test(mot));
+export const estDistant = (mot) => /^(rsync|scp):\/\/|^\[[\da-f:.]+\]:|^[^/\\:]+:/i.test(mot) && !(process.platform === 'win32' && /^[a-z]:/i.test(mot));
 function copieAilleurs(nom, args) {
   const mots = args.filter((a, i) => !/^-./.test(a) && !COPIE_VALEUR[nom].test(args[i - 1] ?? ''));
   if (mots.length < 2 || (nom === 'rsync' && args.some((a) => /^-[a-zA-Z]*n/.test(a)))) return false;
@@ -159,6 +169,8 @@ function deploie(nom, args, signature, positionnels) {
   if (FICHIER_DEPLOIEMENT.test(nom)) return true;
   const fichier = positionnels[positionnels[0] === 'run' ? 1 : 0] ?? '';
   if ((INTERPRETES.test(nom) || nom === 'source' || nom === '.') && FICHIER_DEPLOIEMENT.test(fichier.split(/[\\/]/).at(-1)) && !/\s/.test(fichier)) return true;
+  const gcloud = nom === 'gcloud' && lireGcloudCompute(args);
+  if (gcloud?.sous === 'scp') return copieAilleurs('scp', gcloud.mots); // gcloud compute scp dist vm:/app
   if (/^(aws|gcloud|az)$/.test(nom)) return changeNuage(nom, args);
   if (nom === 'semantic-release') return !args.some((a) => /^(-d|-v|--version|-h)$/.test(a));
   if (nom === 'ansible-playbook') return !args.some((a) => /^(-C|--check|--syntax-check|--list-\w+|--version)$/.test(a));
