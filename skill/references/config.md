@@ -54,7 +54,7 @@
 }
 ```
 
-- `sources` : fichiers ou dossiers ordinaires du projet, relatifs, sans motif ni secret. Vide ou absent : une alerte.
+- `sources` : fichiers ou dossiers ordinaires du projet, relatifs, sans motif ni secret. Vide ou absent : une alerte. Sans cette clé (agent de la version 0.1.0), un chemin cité et disparu est aussi une alerte, pas un refus.
 - `commandes` : noms de commandes de la configuration, au statut `valide`. Un accès `complet` est nécessaire pour les lancer : avec un autre accès, laisse la liste vide.
 - `essai` : écrit par `essai <nom> --etat reussi|echoue --resume "…"`, avec l'empreinte de ce que l'agent reçoit (définition et texte des commandes citées). Ne l'écris pas à la main. Déclaration de l'IA, pas preuve ; `echoue` bloque `appliquer`.
 - `instructions` : un chemin avec un `/`, entre accents graves, doit exister dans le projet ; un chemin à créer s'écrit sans accents graves.

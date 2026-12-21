@@ -15,16 +15,27 @@ export function proposer() {
   return { ...VIDE(), familles: Object.fromEntries(FAMILLES.map((f) => [f.id, f.defaut])) };
 }
 
-// Configuration version 1 ou 2 → version 2, sans modifier l'original. Relancer la migration ne change rien.
-export function migrer(config) {
-  const { interdits = [], ...reste } = config;
-  const chemins = [...(reste.gardeFous?.chemins ?? [])];
-  if (!reste.version || reste.version < 2) for (const motif of interdits) if (!chemins.some((c) => c.motif === motif)) chemins.push({ motif, niveau: 'bloquer' });
-  return { ...reste, version: 2, secretsIgnores: reste.secretsIgnores ?? [], gardeFous: { ...VIDE(), ...reste.gardeFous, chemins } };
-}
-
 // Un motif est comparé à un chemin relatif à la racine, écrit avec des « / » : les autres formes ne correspondraient à rien.
 const motifPossible = (motif) => motif === motif.trim() && !/^(!|~(\/|$)|[a-z]:)|\\/i.test(motif) && motif.replace(/^\.\//, '').replace(/\/$/, '').split('/').every((s) => !['', '.', '..'].includes(s));
+
+const sansEffet = (motif) => `le motif « ${motif} » ne correspondrait jamais. L'écrire depuis la racine du projet, avec des « / », sans « / » ni « ! » au début, « .. » ou espace autour, ex. : db/migrations`;
+const refuser = (champ, m) => { throw new Erreur(`.agentkit/config.json, ${champ} : ${m}`); };
+
+const VERSION = 2;
+// Configuration version 1 ou 2 → version 2, sans modifier l'original. Relancer la migration ne change rien.
+// Le champ `interdits` de la version 1 est contrôlé ici : après la conversion, un message nommerait un champ que son fichier ne contient pas.
+export function migrer(config) {
+  const { interdits = [], ...reste } = config;
+  if (reste.version > VERSION) refuser('version', `version ${reste.version}, plus récente que ce kit (${VERSION}). Mettre le kit à jour avec l'installateur, puis relancer`);
+  if (!(reste.version >= VERSION)) {
+    if (!Array.isArray(interdits) || interdits.some((x) => typeof x !== 'string' || !x.trim())) refuser('interdits', 'liste de chemins attendue');
+    const impossible = interdits.find((m) => !motifPossible(m));
+    if (impossible !== undefined) refuser('interdits', sansEffet(impossible));
+  }
+  const chemins = [...(reste.gardeFous?.chemins ?? [])];
+  if (!reste.version || reste.version < 2) for (const motif of interdits) if (!chemins.some((c) => c.motif === motif)) chemins.push({ motif, niveau: 'bloquer' });
+  return { ...reste, version: VERSION, secretsIgnores: reste.secretsIgnores ?? [], gardeFous: { ...VIDE(), ...reste.gardeFous, chemins } };
+}
 
 // Une règle de commande est comparée à chaque programme lancé, sans guillemets, sudo, variable ni redirection.
 // Rend les formes à écrire à la place d'un motif qui ne correspondrait donc jamais, ou null s'il convient.
@@ -36,7 +47,7 @@ function formesPossibles(motif) {
 
 // Une faute de frappe rendrait un garde-fou inactif sans le dire : elle arrête tout.
 export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
-  const ko = (champ, m) => { throw new Erreur(`.agentkit/config.json, ${champ} : ${m}`); };
+  const ko = refuser;
   const familles = (objet, champ) => {
     if (!estObjet(objet)) ko(champ, 'objet attendu');
     for (const [id, niveau] of Object.entries(objet)) {
@@ -51,7 +62,7 @@ export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
     if (!Array.isArray(g[champ]) || g[champ].some((r) => typeof r?.motif !== 'string' || !r.motif.trim() || !NIVEAUX.includes(r.niveau))) ko(`gardeFous.${champ}`, `liste de { motif, niveau } attendue, niveau parmi ${NIVEAUX.join(', ')}`);
   }
   const impossible = g.chemins.find((c) => !motifPossible(c.motif));
-  if (impossible) ko('gardeFous.chemins', `le motif « ${impossible.motif} » ne correspondrait jamais. L'écrire depuis la racine du projet, avec des « / », sans « / » ni « ! » au début, « .. » ou espace autour, ex. : db/migrations`);
+  if (impossible) ko('gardeFous.chemins', sansEffet(impossible.motif));
   for (const { motif } of g.commandes) {
     const formes = formesPossibles(motif);
     if (formes) ko('gardeFous.commandes', `le motif « ${motif} » ne correspondrait jamais : chaque programme est jugé seul, sans guillemets, « sudo », variable ni redirection. ${formes.length ? `Écrire à la place ${formes.map((f) => `« ${f} »`).join(', ')}` : 'Écrire le programme et ses arguments, ex. : npm publish *'}`);

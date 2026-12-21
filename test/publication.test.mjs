@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { init, planifier, appliquer, chargerConfig, nouvelAgent } from '../skill/scripts/agentkit.mjs';
 import { politiqueActive } from '../skill/scripts/politique.mjs';
 import { FAMILLES, decider } from '../skill/scripts/garde/regles.mjs';
@@ -106,6 +108,30 @@ test('désinstallation : le README garde l’ordre sûr et dit comment reconnaî
   for (const x of ['.claude/agents/', '.github/agents/', '.codex/agents/', 'CONFLIT', '--remplacer', 'virgule']) assert.ok(texte.includes(x), x);
 });
 
+// Suit les trois étapes du README.
+function desinstaller(r, conflitsAttendus = []) {
+  const texte = partie('Désinstaller');
+  // 1. Agents : ceux que leur contenu désigne, puis leurs définitions.
+  const trouves = ['.claude/agents/', '.github/agents/', '.codex/agents/'].flatMap((d) => fichiers(r, d)).filter((f) => lire(r, f).includes('Généré par agentkit'));
+  assert.deepEqual(trouves.sort(), [...GENERES].sort());
+  for (const f of trouves) fs.rmSync(path.join(r, f));
+  fs.rmSync(path.join(r, '.agentkit/agents'), { recursive: true });
+  // 2. Garde-fous, avec --remplacer si un conflit est annoncé.
+  const f = path.join(r, '.agentkit/config.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...JSON.parse(`{${/```json\n([^]*?)\n```/.exec(texte)[1]}}`) }));
+  const conflits = planifier(r).plan.filter((p) => p.etat === 'conflit').map((p) => p.rel);
+  assert.deepEqual(conflits, conflitsAttendus);
+  appliquer(r, planifier(r, conflits).code, conflits);
+  for (const x of ['.claude/settings.json', '.codex/hooks.json']) assert.ok(!fs.existsSync(path.join(r, x)) || !lire(r, x).includes('.agentkit/garde'), x);
+  // 3. Le reste.
+  for (const m of ['AGENTS.md', 'CLAUDE.md']) {
+    const reste = lire(r, m).replace(/<!-- agentkit:debut[^]*<!-- agentkit:fin -->/, '').replace(/^@AGENTS\.md\n+/, '').trim();
+    if (reste) fs.writeFileSync(path.join(r, m), `${reste}\n`); else fs.rmSync(path.join(r, m));
+  }
+  for (const x of ['.claude/settings.json', '.codex/hooks.json']) if (fs.existsSync(path.join(r, x)) && /^\{\s*\}\s*$/.test(lire(r, x))) fs.rmSync(path.join(r, x));
+  for (const d of ['.agentkit', '.claude/skills/starter-kit-agentique', '.agents/skills/starter-kit-agentique']) fs.rmSync(path.join(r, d), { recursive: true, force: true });
+}
+
 const incident = {
   simple: () => {},
   'source d’un agent disparue': (r) => fs.rmSync(path.join(r, 'docs/guide.md')),
@@ -115,29 +141,34 @@ const incident = {
 for (const [cas, abimer] of Object.entries(incident)) {
   for (const [avec, siens] of [['avec', { ...SIENS, 'AGENTS.md': 'Mes consignes\n' }], ['sans', SIENS]]) {
     test(`désinstallation en suivant le README, ${cas}, ${avec} AGENTS.md : il ne reste que les fichiers de l’utilisateur`, () => {
-      const texte = partie('Désinstaller'); const { r } = equiper(siens); abimer(r);
+      const { r } = equiper(siens); abimer(r);
       const sansSource = !fs.existsSync(path.join(r, 'docs/guide.md'));
-      // 1. Agents : ceux que leur contenu désigne, puis leurs définitions.
-      const trouves = ['.claude/agents/', '.github/agents/', '.codex/agents/'].flatMap((d) => fichiers(r, d)).filter((f) => lire(r, f).includes('Généré par agentkit'));
-      assert.deepEqual(trouves.sort(), [...GENERES].sort());
-      for (const f of trouves) fs.rmSync(path.join(r, f));
-      fs.rmSync(path.join(r, '.agentkit/agents'), { recursive: true });
-      // 2. Garde-fous, avec --remplacer si un conflit est annoncé.
-      const f = path.join(r, '.agentkit/config.json');
-      fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...JSON.parse(`{${/```json\n([^]*?)\n```/.exec(texte)[1]}}`) }));
-      const conflits = planifier(r).plan.filter((p) => p.etat === 'conflit').map((p) => p.rel);
-      assert.deepEqual(conflits, cas.startsWith('contrôle') ? ['.agentkit/garde/garde.mjs'] : []);
-      appliquer(r, planifier(r, conflits).code, conflits);
-      for (const x of ['.claude/settings.json', '.codex/hooks.json']) assert.ok(!lire(r, x).includes('.agentkit/garde'), x);
-      // 3. Le reste.
-      for (const m of ['AGENTS.md', 'CLAUDE.md']) {
-        const reste = lire(r, m).replace(/<!-- agentkit:debut[^]*<!-- agentkit:fin -->/, '').replace(/^@AGENTS\.md\n+/, '').trim();
-        if (reste) fs.writeFileSync(path.join(r, m), `${reste}\n`); else fs.rmSync(path.join(r, m));
-      }
-      fs.rmSync(path.join(r, '.agentkit'), { recursive: true });
-
+      desinstaller(r, cas.startsWith('contrôle') ? ['.agentkit/garde/garde.mjs'] : []);
       assert.deepEqual(fichiers(r), Object.keys(siens).filter((x) => !(sansSource && x === 'docs/guide.md')).sort());
       for (const x of fichiers(r)) { if (x.endsWith('.json')) assert.deepEqual(JSON.parse(lire(r, x)), JSON.parse(siens[x]), x); else assert.equal(lire(r, x), siens[x], x); }
     });
   }
 }
+
+test('de la version 0.1.0 à celle-ci, puis désinstallation : il ne reste que les fichiers et les règles de l’utilisateur', () => {
+  // Projet écrit par la vraie version 0.1.0 (commit cfbf100), avec un agent qui cite un fichier disparu.
+  const { siens, installes } = JSON.parse(fs.readFileSync(new URL('./projets/version-0.1.0.json', import.meta.url), 'utf8'));
+  const r = projet(installes); const maison = projet({}); const kit = 'skills/starter-kit-agentique';
+  const lancer = (...a) => { const s = spawnSync(process.execPath, a, { cwd: r, encoding: 'utf8', env: { ...process.env, HOME: maison, USERPROFILE: maison } }); assert.equal(s.status, 0, `${a.join(' ')}\n${s.stdout}${s.stderr}`); return s.stdout; };
+  for (const d of ['.claude', '.agents']) { fs.mkdirSync(path.join(r, d, kit, 'scripts'), { recursive: true }); fs.writeFileSync(path.join(r, d, kit, 'scripts/agentkit.mjs'), "console.log('ancienne version')"); }
+  lancer(fileURLToPath(new URL('../installer.mjs', import.meta.url)), '--outils', 'claude,copilot');
+  for (const d of ['.claude', '.agents']) assert.equal(lire(r, `${d}/${kit}/scripts/agentkit.mjs`), doc('skill/scripts/agentkit.mjs'), `${d} : une ancienne copie peut défaire la nouvelle version`);
+  const agentkit = `.claude/${kit}/scripts/agentkit.mjs`;
+  lancer(agentkit, 'init');
+  const vu = lancer(agentkit, 'brouillon');
+  assert.match(vu, /ALERTE .*src\/disparu\.js/);
+  lancer(agentkit, 'appliquer', '--code', /--code (\w+)/.exec(vu)[1]);
+  const { deny } = JSON.parse(lire(r, '.claude/settings.json')).permissions;
+  assert.ok(deny.includes('Read(./perso)')); assert.ok(lire(r, '.claude/settings.json').includes('.agentkit/garde'));
+  assert.deepEqual(JSON.parse(lire(r, '.agentkit/politique.json')).chemins, [{ motif: '.env', niveau: 'bloquer' }, { motif: 'prive', niveau: 'bloquer' }]);
+  lancer(agentkit, 'verifier');
+
+  desinstaller(r);
+  assert.deepEqual(fichiers(r), Object.keys(siens).sort());
+  for (const x of fichiers(r)) { if (x.endsWith('.json')) assert.deepEqual(JSON.parse(lire(r, x)), JSON.parse(siens[x]), x); else assert.equal(lire(r, x), siens[x], x); }
+});

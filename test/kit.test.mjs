@@ -135,6 +135,20 @@ test('installation puis lancement en ligne de commande', () => {
   assert.equal(lancer(kit, 'inconnu').status, 1);
 });
 
+test('installateur : une option inconnue ou sans valeur arrête tout, et une copie déjà présente est rafraîchie', () => {
+  const lancer = (r, ...options) => spawnSync(process.execPath, [path.join(depot, 'installer.mjs'), ...options], { cwd: r, encoding: 'utf8', env: { ...process.env, HOME: r, USERPROFILE: r } });
+  for (const options of [['--outils', 'claude', '--globla'], ['--outils', 'claude', '--project', 'x'], ['--outils', 'claude', '-g'], ['--outils', 'claude', '--projet'], ['--projet', '--outils', 'claude']]) {
+    const r = projet({}); const s = lancer(r, ...options);
+    assert.equal(s.status, 1, options.join(' ')); assert.match(s.stderr, /(Option inconnue|Valeur manquante) : --?\w+[^]*Usage/); assert.deepEqual(fs.readdirSync(r), []);
+  }
+  for (const [outils, autre, choisi] of [['claude', '.agents', '.claude'], ['codex', '.claude', '.agents']]) {
+    const kit = 'skills/starter-kit-agentique'; const r = projet({ [`${autre}/${kit}/SKILL.md`]: 'ancien', [`${autre}/${kit}/vieux.mjs`]: '', [`${autre}/skills/mien/SKILL.md`]: 'à moi' });
+    const s = lancer(r, '--outils', outils); assert.equal(s.status, 0, s.stderr);
+    for (const d of [autre, choisi]) assert.equal(fs.readFileSync(path.join(r, d, kit, 'SKILL.md'), 'utf8'), fs.readFileSync(path.join(depot, 'skill/SKILL.md'), 'utf8'));
+    assert.ok(!fs.existsSync(path.join(r, autre, kit, 'vieux.mjs'))); assert.equal(fs.readFileSync(path.join(r, autre, 'skills/mien/SKILL.md'), 'utf8'), 'à moi');
+  }
+});
+
 test('installateur : chaque IA trouve le kit, avec des virgules ou des espaces entre les noms', () => {
   const installer = (...options) => {
     const [r, maison] = [projet({}), projet({})];

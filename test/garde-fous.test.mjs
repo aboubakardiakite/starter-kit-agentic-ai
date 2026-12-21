@@ -1010,3 +1010,12 @@ test('règle de commande qui ne peut jamais s’appliquer : refusée, avec la fo
   ]) assert.throws(avec(motif), (e) => e instanceof Erreur && e.message.includes('gardeFous.commandes') && e.message.includes(forme), motif);
   for (const motif of ['npm publish *', './gradlew bootRun', '/usr/bin/outil *', 'git push origin *', 'docker compose down *', '*', 'npx prisma *', 'ssh prod *', 'NPM publish', 'env', 'npm run a:b', 'terraform * -auto-approve']) assert.doesNotThrow(avec(motif), motif);
 });
+
+test('configuration d’une autre version : trop récente refusée, ancienne lue avec un message qui nomme son champ', () => {
+  const avec = (c) => { const r = projet(); ecrire(r, '.agentkit/config.json', JSON.stringify({ outils: ['claude'], ...c })); return r; };
+  for (const faire of [planifier, (r) => init(r, ['claude'])]) {
+    assert.throws(() => faire(avec({ version: 3 })), (e) => e instanceof Erreur && /version 3.*mettre le kit à jour/is.test(e.message));
+    for (const interdits of [['/etc'], ['prive', '../x'], 'prive', [3], {}, null]) assert.throws(() => faire(avec({ version: 1, interdits })), (e) => e instanceof Erreur && /config\.json, interdits :/.test(e.message), JSON.stringify(interdits));
+    assert.doesNotThrow(() => faire(avec({ version: 1, interdits: ['prive', 'src/'] })));
+  }
+});

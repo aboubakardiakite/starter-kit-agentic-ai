@@ -243,6 +243,8 @@ function indexer(racine) {
 function controlerAgent(racine, config, a, contexte) {
   const erreurs = []; const alertes = [];
   const ko = (m) => erreurs.push(`Agent ${a.nom} : ${m}`);
+  // Un agent de la version 1 n'a pas de clé `sources` et n'a jamais été contrôlé : un chemin disparu ne doit pas bloquer la mise à jour.
+  const absent = (m) => (a.sources === undefined ? alertes.push(`Agent ${a.nom} : ${m}`) : ko(m));
   const sources = liste(a.sources); const commandes = liste(a.commandes);
   if (sources.length > SOURCES_MAX) ko(`trop de sources (${sources.length}, ${SOURCES_MAX} au maximum)`);
   else {
@@ -279,7 +281,7 @@ function controlerAgent(racine, config, a, contexte) {
         contexte.index ??= indexer(racine);
         if (contexte.index.suffixes.has(cherche)) continue;
         if (!contexte.index.complet) alertes.push(`Agent ${a.nom} : instructions : \`${span}\` introuvable, mais le projet n'a pas été parcouru en entier`);
-        else ko(`instructions : \`${span}\` n'existe pas dans le projet. S'il doit être créé, ou si ce n'est pas un chemin, l'écrire sans accents graves.`);
+        else absent(`instructions : \`${span}\` n'existe pas dans le projet. S'il doit être créé, ou si ce n'est pas un chemin, l'écrire sans accents graves.`);
       }
     }
   }
