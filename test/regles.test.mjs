@@ -925,3 +925,22 @@ test('une limite dépassée dit laquelle et propose le terminal', () => {
   const long = [suiteDe(25_000, () => 'ls').join('; '), `rm ${suiteDe(3000, (i) => `f${i}`).join(' ')}`, suiteDe(600, () => 'cd src').join('; ')];
   for (const c of long) assert.match(juger(c, { p: politique() }).raison, /\d.*\. Son effet ne peut pas être vérifié : si l’utilisateur la veut, il peut la lancer dans son terminal\.$/, c.slice(0, 20));
 });
+
+test('commandes qui affichent une clé, magasins de clés, branche et base supprimées', () => {
+  assert.deepEqual([
+    ...ecarts('bloquer', [
+      'gh auth token', 'gh auth token | cat', 'gh auth token > x.txt', 'echo $(gh auth token)', 'T=$(gh auth token); echo $T', 'gh auth status --show-token', 'gcloud auth print-access-token', 'gcloud auth application-default print-access-token', 'gcloud auth print-identity-token', 'gcloud secrets versions access latest --secret=x',
+      'aws configure get aws_secret_access_key', 'aws --profile x configure get aws_secret_access_key', 'aws secretsmanager get-secret-value --secret-id x', 'aws secretsmanager get-secret-value --secret-id x | jq -r .SecretString', 'aws ssm get-parameter --name x --with-decryption', 'vault kv get secret/x', 'vault read secret/x', 'kubectl get secret x -o yaml', 'kubectl -n prod get secrets -o json', 'kubectl get secret x -o jsonpath={.data.p} | base64 -d', 'git credential fill', 'printf "host=x" | git credential fill',
+      'sudo gh auth token', 'rtk gh auth token', 'cat cle.p12', 'cat cle.pfx', 'base64 cle.jks', 'cp app.keystore /tmp/x', { type: 'lire', chemin: 'conf/cle.p12' },
+      'heroku pg:reset', 'heroku pg:reset DATABASE_URL --app x --confirm x',
+    ]),
+    ...ecarts('demander', ['git branch -D essai', 'git branch --delete --force essai', 'git branch -df essai', 'git branch -d -f essai', 'git -C . branch -D essai']),
+    ...ecarts('autoriser', [
+      'X=$(gh auth token)', 'export GH_TOKEN=$(gh auth token)', 'GH_TOKEN=$(gh auth token) npm ci', 'curl -s -H "Authorization: Bearer $(gcloud auth print-access-token)" https://exemple.fr', 'gh auth token | docker login ghcr.io -u x --password-stdin', 'gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin https://exemple.fr', 'T=$(aws secretsmanager get-secret-value --secret-id x)',
+      'gh auth status', 'gh auth login', 'gcloud auth list', 'aws configure list', 'aws configure get region', 'aws secretsmanager list-secrets', 'aws ssm get-parameter --name x', 'vault status', 'kubectl get secret', 'kubectl get secrets -n prod', 'kubectl get secret x -o name', 'kubectl get secret -o wide', 'kubectl get pods -o yaml', 'git config --get user.name',
+      'git branch -d essai', 'git branch', 'git branch essai', 'git branch -m a b', 'git branch --list "D*"', 'heroku pg:info', 'keytool -list -keystore x.jks', 'ls cle.p12', 'java -Djavax.net.ssl.trustStore=x.jks -jar app.jar', 'mvn test -Djavax.net.ssl.keyStore=x.p12', 'jarsigner -keystore x.jks app.jar alias', 'git add android/app/debug.keystore',
+    ]),
+  ], []);
+  assert.deepEqual(['gh auth token', 'git branch -D x', 'heroku pg:reset'].map((c) => juger(c).famille), ['secrets', 'suppression', 'base-suppression']);
+  assert.match(juger('git branch -D x').raison, /supprime une branche/);
+});

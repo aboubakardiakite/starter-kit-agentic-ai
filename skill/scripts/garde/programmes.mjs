@@ -69,7 +69,7 @@ function classerSql(nom, args, appel, entreeFichier) {
 // --- Outils reconnus à leur signature : programme et arguments sans les options ---
 
 const BASE_DETRUITE = [
-  /^dropdb\b/, /^mysqladmin .*\bdrop\b/, /^prisma (.* )?migrate reset\b/, /^typeorm (.* )?schema:drop\b/, /^sequelize (.* )?db:drop\b/, /^(\S+ )?(rails|rake) (.* )?db:(drop|reset|purge|migrate:reset|schema:load|structure:load)\b/,
+  /^dropdb\b/, /^heroku (.* )?pg:reset\b/, /^mysqladmin .*\bdrop\b/, /^prisma (.* )?migrate reset\b/, /^typeorm (.* )?schema:drop\b/, /^sequelize (.* )?db:drop\b/, /^(\S+ )?(rails|rake) (.* )?db:(drop|reset|purge|migrate:reset|schema:load|structure:load)\b/,
   /^(\S+ )?(\S*\/)?artisan (migrate:(fresh|reset|refresh)|db:wipe)\b/, /(\bmanage\.py|^django(-admin)?) (flush|reset_db)\b/, /^dotnet ef database drop\b/, /^mix ecto\.(drop|reset)\b/, /^wrangler (.* )?d1 delete\b/, /^supabase (.* )?db reset\b/, /^(dbmate|migrate) (.* )?drop\b/,
   /\bdoctrine:(database|schema):drop\b/, /^firebase (.* )?(firestore:delete|database:remove)\b/, /^redis-cli (.* )?flush(all|db)\b/i, /^aws (.* )?delete-(table|db-\S+)/, /^gcloud (.* )?(sql|firestore|spanner|bigtable) (.* )?delete\b/, /^az (sql|mysql|postgres|mariadb|cosmosdb)\b(.* )?delete\b/,
 ];

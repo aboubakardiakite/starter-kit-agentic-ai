@@ -6,7 +6,7 @@ import { correspond, correspondTexte } from './motifs.mjs';
 import { developper, dossierRegenerable, dossierSecret, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { creerValeurs, definitions, effetsProprietes, motsMavenArgs, nomsTransmis, outilJava, remplacerObjectifs } from './java.mjs';
 import { INTERPRETES, classer, classerCibles, lireDocker, lireGit, parmi } from './programmes.mjs';
-import { commandeRsync, consulte, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
+import { commandeRsync, consulte, creeDepuisModele, deplaceSesSources, donneUneCle, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lanceurJava, lireScript, resoudreDossiers } from './lanceurs.mjs';
 import { CARACTERES_MAX, jugerFichiersLances, jugerScript } from './scripts.mjs';
 import { ouvreListeSecrete, textesDouteux } from './doutes.mjs';
@@ -374,7 +374,8 @@ class Juge {
   }
 
   jugerEnvironnement(appel, nom, args, ctx) {
-    const cle = variablesAffichees(nom, args).find(nomDeCle); const suite = cle ? ctx.suivre(appel) : {};
+    const cle = variablesAffichees(nom, args).find(nomDeCle); const donne = donneUneCle(nom, args); const suite = cle || donne ? ctx.suivre(appel) : {};
+    if (donne) { if (suite.montre) this.signaler('secrets', `commande ${nom} dont le résultat est une clé, et qui l’affiche`); return; }
     if (suite.montre) this.signaler('secrets', `affichage de la variable ${lisible(cle)}`);
     else if (suite.inconnu && this.niveau('secrets') !== 'autoriser') this.retenir('demander', 'secrets', `La variable ${lisible(cle)} est peut-être affichée. ${RISQUES.secrets}`);
     const affiche = (nom === 'printenv' && !args.some((a) => !a.startsWith('-'))) || (nom === 'env' && !args.some((a) => /^--(version|help)$/.test(a))) || (nom === 'set' && !args.length)
@@ -428,9 +429,10 @@ class Juge {
       switch: () => a('--force', '--discard-changes') || groupe('f'),
       stash: () => /^(drop|clear)$/.test(reste[0]),
       worktree: () => reste[0] === 'remove',
+      branch: () => groupe('D') || ((a('--delete') || groupe('d')) && (a('--force') || groupe('f'))),
     };
     if (!Object.hasOwn(perd, sous) || !perd[sous]()) return;
-    const quoi = `git ${sous}, qui supprime des fichiers ou des modifications non enregistrées`;
+    const quoi = sous === 'branch' ? 'git branch, qui supprime une branche même si ses commits ne sont pas fusionnés' : `git ${sous}, qui supprime des fichiers ou des modifications non enregistrées`;
     if (!ctx.distant) this.depuisChaque(ctx, (d) => {
       const abs = dossiers.reduce((base, x) => (base === null ? null : resoudre(x, base)), d);
       if (abs !== null && relatif(this.racine, reel(abs, this.liens)) === null) this.signaler('suppression-hors-projet', quoi);

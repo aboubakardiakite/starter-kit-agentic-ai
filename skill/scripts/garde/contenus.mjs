@@ -71,7 +71,10 @@ function sansPersonnels(valeur) {
 const sansMontages = (args) => args.map((a, i) => (MONTAGE.test(args[i - 1] ?? '') || MONTAGE.test(a.split('=', 1)[0]) ? sansPersonnels(a) : a));
 
 // Retire les valeurs utilisées sans être affichées : clé d'identité de ssh, réglages de Maven, commande de rsync (jugée à part).
-function sansValeursNeutres(nom, args) {
+const MAGASIN = /^--?(ks|(src|dest)?keystore)$/; // keytool, jarsigner, apksigner
+const MAGASIN_JAVA = /^-D[\w.-]*(key|trust)-?store[\w.-]*=/i; // -Djavax.net.ssl.trustStore=x.jks
+function sansValeursNeutres(nom, argsRecus) {
+  const args = argsRecus.filter((a, i) => !MAGASIN.test(argsRecus[i - 1] ?? '') && !MAGASIN_JAVA.test(a));
   if (/^(ssh|scp|sftp)$/.test(nom)) return args.filter((a, i) => args[i - 1] !== '-i' && !/^-i./.test(a) && !/^(-o)?IdentityFile[= ]/i.test(a));
   if (nom === 'rsync') return args.filter((a, i) => !RSYNC_COMMANDE.test(args[i - 1] ?? '') && !a.startsWith('--rsh='));
   if (/^(docker|podman)$/.test(nom)) return sansMontages(args);
@@ -165,6 +168,17 @@ export function variablesAffichees(nom, args) {
   if (!/^(echo|printf|write-output|write-host)$/.test(nom)) return [];
   return args.flatMap((a) => [...a.matchAll(/\$(?:env:(\w+)|([A-Za-z_]\w*)|\{!?([A-Za-z_]\w*)([^}]*)\})/gi)])
     .filter((m) => !/^:?\+/.test(m[4] ?? '')).map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+// Commandes dont la sortie est une clé.
+const DONNE_UNE_CLE = [
+  /^gh auth token\b/, /^gh auth status .*(--show-token|-t)\b/, /^gcloud auth (application-default )?print-(access|identity)-token\b/, /^gcloud secrets versions access\b/, /^aws secretsmanager get-secret-value\b/, /^aws ssm get-parameters?\b.* --with-decryption\b/,
+  /^aws configure get \S*(secret|token)/, /^vault (kv get|read)\b/, /^(kubectl|oc) get secrets?\b.* (-o|--output)[ =]?(json|yaml|jsonpath|go-template|custom-columns|template)/, /^git credential fill\b/,
+];
+const GLOBALES = /^(--?(profile|region|n|namespace|context|project|account|kubeconfig|address|C|c))$/;
+export function donneUneCle(nom, args) {
+  const mots = args.slice(finOptions(args, (a) => GLOBALES.test(a)));
+  return DONNE_UNE_CLE.some((r) => r.test([nom, ...mots].join(' ')));
 }
 
 // --- Programmes qui ne font que lire ou afficher ---
