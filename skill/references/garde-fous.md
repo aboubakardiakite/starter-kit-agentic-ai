@@ -14,7 +14,7 @@ Montre ce tableau sans sa dernière colonne, qui sert à écrire la configuratio
 | Réécrire l’historique distant | bloquer | `git push --force` | `push-force` |
 | Modifier la base de données | demander | une migration, `psql -c "DELETE FROM client"` | `base-modification` |
 | Supprimer des données ou une base | bloquer | `dropdb boutique`, `docker compose down -v` | `base-suppression` |
-| Déployer ou publier | demander | `terraform apply`, `npm run deploy` | `deploiement` |
+| Déployer ou publier | demander | `terraform apply`, `npm run deploy`, `scp app.tgz serveur:/srv` | `deploiement` |
 | Lire ou modifier les clés et mots de passe | bloquer | lire `.env`, une clé privée, `cat ~/.npmrc`, `printenv` | `secrets` |
 | Utiliser un outil MCP non déclaré en lecture seule | demander | un outil qui modifie un ticket | `mcp` |
 | Modifier les garde-fous ou les hooks | demander | modifier `.claude/settings.json`, appliquer un brouillon | `protection` |
@@ -44,6 +44,8 @@ Dans Codex, un outil MCP non déclaré est inutilisable. `parOutil: { "codex": {
 ### Ce qui passe sans question
 - Supprimer `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `.next` ou `__pycache__`, si le projet est un dépôt Git et que le dossier y est ignoré par une ligne simple de `.gitignore`.
 - Lire un modèle comme `.env.example`, ou le copier vers un `.env` qui n'existe pas encore (`cp .env.example .env`). Écrire ou modifier un `.env` avec un éditeur ou une redirection est bloqué.
+- Lire sur une autre machine (`ssh serveur "tail -50 app.log"`) ou en rapporter un fichier (`scp serveur:app.log .`). Toute autre commande envoyée par `ssh` demande.
+- `git push --dry-run`, sauf dans Claude Code : sa règle native `Bash(git push *)`, posée par le kit, demande encore.
 - `git commit`, les tests, les builds. Pour `npm run <script>` et les scripts shell du projet, c'est le contenu du script qui est jugé.
 
 ## Activer et essayer
@@ -103,6 +105,8 @@ Cette liste sert à prévenir l'utilisateur, jamais à agir. Avant une action de
 | Du code en ligne, sauf s'il cite un fichier de secrets par son nom | `node -e "require('fs').rmSync('src', { recursive: true })"` |
 | Une recette de Makefile : seul le nom de la cible est jugé | `make clean` |
 | Une recherche dans tout le projet, qui peut afficher un secret | `grep -r CLE .` |
+| Une commande qui affiche des clés sans les nommer | `node -p process.env`, `docker compose config`, `vercel env pull`, `echo $PGPASSWORD` |
+| Une copie vers une destination donnée par une variable inconnue | `rsync -a src/ "$DEST"` |
 | Les objectifs écrits dans `.mvn/maven.config` | `mvn test` |
 | Une tâche Gradle abrégée | `gradle dropA` |
 | Un `alias` du shell | `alias g=git; g push` |
@@ -116,5 +120,8 @@ Il ne protège pas non plus dans ces cas :
 - **Mot de passe dans un fichier au nom ordinaire** (`config.json`, `application.yml`) : les secrets sont reconnus au nom du fichier. Propose une règle dans `gardeFous.chemins`, en prévenant qu'elle bloque aussi la lecture.
 - **Délai du hook dépassé** (10 s, par exemple sur une machine surchargée) : d'après leur documentation, Copilot et Codex peuvent laisser passer l'action, et Claude Code la refuse à partir de la version 2.1.295 seulement.
 - **Codex, outils hors hooks** : d'après sa documentation, les outils hébergés comme `WebSearch` et les appels directs des MCP Apps (un bouton dans un widget) ne passent pas par le contrôle.
+- **Branche sans le kit** : les hooks et le contrôle sont des fichiers du projet. Changer pour une branche qui ne les a pas les retire jusqu'au retour. Propose de les fusionner dans les branches utilisées.
+- **Dossiers ignorés par Git** : si `.claude`, `.agentkit`, `.codex` ou `.github` est ignoré, les collègues n'ont pas les garde-fous. `verifier` le signale seulement pour une ligne simple de `.gitignore`, pas pour `.claude/*`.
+- **Réglages du dossier personnel** : `~/.claude/settings.json` n'est pas protégé, alors qu'il peut couper les hooks de Claude Code.
 - **IA ouverte dans un autre dossier** que le projet : ses hooks ne sont pas chargés.
 - **Projet malveillant** : approuver un dossier autorise aussi les hooks que le projet contient déjà. L'utilisateur doit les relire avant d'approuver un projet qu'il ne connaît pas.

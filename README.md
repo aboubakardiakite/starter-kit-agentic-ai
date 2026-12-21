@@ -61,8 +61,8 @@ Niveaux proposés au départ. Tu peux changer chaque ligne.
 | Réécrire l'historique distant : `git push --force` | bloque | bloque | bloque |
 | Modifier une base : `psql -c "DELETE FROM client"` | demande | demande | bloque |
 | Supprimer une base ou ses données : `dropdb boutique` | bloque | bloque | bloque |
-| Déployer ou publier : `npm run deploy`, `terraform apply` | demande | demande | bloque |
-| Lire ou modifier des secrets reconnus : `cat .env`, `printenv` | bloque | bloque | bloque |
+| Déployer ou publier : `npm run deploy`, `terraform apply`, `scp app.tgz serveur:/srv` | demande | demande | bloque |
+| Lire ou modifier des secrets reconnus : `cat .env`, `cat ~/.npmrc`, `printenv` | bloque | bloque | bloque |
 | Utiliser un outil MCP non déclaré en lecture seule : `mcp__tickets__modifier` | demande | demande | bloque |
 | Modifier les garde-fous : `.agentkit/politique.json` | demande | demande | bloque |
 
@@ -84,8 +84,10 @@ Les garde-fous évitent les erreurs. Ils n'arrêtent pas un contournement volont
 
 - **Accord avant la première installation.** Il repose sur l'IA : garde actives les demandes d'autorisation de ton outil.
 - **Collègues sans Node ou sans approbation.** Chaque personne du projet doit avoir Node 20 ou plus et activer les garde-fous.
-- **Commandes que le contrôle laisse passer**, même si elles affichent un secret, suppriment des fichiers ou effacent des données : `grep -r CLE .`, `python3 outils/nettoyer.py`, `curl -X DELETE https://exemple.test/clients/1`. Il ne lit pas le contenu d'un script Python ou Node.
-- **Secrets non reconnus.** Ils sont repérés au nom du fichier : un mot de passe dans `config.json` reste lisible. Un `application-local.yml` créé après la configuration aussi. Ajoute ces fichiers à `gardeFous.chemins`.
+- **Commandes que le contrôle laisse passer**, même si elles affichent un secret, suppriment des fichiers ou effacent des données : `grep -r CLE .`, `docker compose config`, `python3 outils/nettoyer.py`, `curl -X DELETE https://exemple.test/clients/1`. Il ne lit pas le contenu d'un script Python ou Node.
+- **Secrets non reconnus.** Ils sont repérés au nom du fichier : un mot de passe dans `config.json` reste lisible. Un `application-local.yml` créé après la configuration aussi, mais `verifier` le signale. Ajoute ces fichiers à `gardeFous.chemins`.
+- **Branche sans le kit.** Les garde-fous sont des fichiers du projet : passer sur une branche qui ne les a pas les retire. De même, si Git ignore `.claude`, `.agentkit`, `.codex` ou `.github`, tes collègues ne les reçoivent pas ; `verifier` le signale quand une ligne simple de `.gitignore` en est la cause.
+- **Réglages de ton dossier personnel.** Le fichier `~/.claude/settings.json` n'est pas protégé, alors qu'il peut couper les hooks de Claude Code.
 - **Hook trop lent ou en panne.** D'après leur documentation, Copilot laisse passer l'action si le délai (10 s) est dépassé, et Codex peut la laisser passer en cas de délai dépassé ou d'erreur. Claude Code la refuse à partir de la version 2.1.295 seulement.
 - **Accès des agents dans Codex.** Un agent « lecture » n'y est limité que par une consigne. Dans Claude Code et Copilot, sa liste d'outils est réduite.
 
@@ -128,7 +130,7 @@ Si `brouillon` annonce un CONFLIT, il ne donne pas de code : ajoute `--remplacer
 
 **3. Le reste.**
 
-- Dans `AGENTS.md` et `CLAUDE.md`, retire tout ce qui va de `<!-- agentkit:debut` à `<!-- agentkit:fin -->`, et la ligne `@AGENTS.md` si le kit l'a ajoutée en haut de `CLAUDE.md`. Supprime `AGENTS.md` s'il est vide.
+- Dans `AGENTS.md` et `CLAUDE.md`, retire tout ce qui va de `<!-- agentkit:debut` à `<!-- agentkit:fin -->`, et la ligne `@AGENTS.md` si le kit l'a ajoutée en haut de `CLAUDE.md`. Supprime `AGENTS.md` s'il ne contient plus que des lignes vides.
 - Supprime `.claude/settings.json` et `.codex/hooks.json` s'ils ne contiennent plus que `{}`, puis le dossier `.agentkit/`.
 - Supprime `.claude/skills/starter-kit-agentique` et `.agents/skills/starter-kit-agentique`, dans le projet, et dans ton dossier personnel si tu as utilisé `--global` et que plus aucun projet ne s'en sert.
 
@@ -136,6 +138,6 @@ Ouvre ensuite une nouvelle session dans chaque IA.
 
 ## Développer
 
-`npm test` lance les tests.
+`npm test` lance les tests. Pour ajouter une IA, crée un fichier dans `skill/scripts/adapters/` et enregistre-le dans `index.mjs`, ajoute son nom dans `installer.mjs` et `skill/scripts/politique.mjs`, puis le format de son hook dans `formats.mjs` et `jugement.mjs`, sous `skill/scripts/garde/`.
 
 Licence [MIT](LICENSE). Changements : [CHANGELOG.md](CHANGELOG.md).
