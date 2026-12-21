@@ -28,6 +28,7 @@
 - Un dossier illisible n'arrête plus le scan : il est listé.
 - Avec `--global`, le kit est aussi installé là où Copilot le cherche.
 - `--outils` accepte des noms séparés par des espaces : PowerShell peut transformer ainsi une liste sans guillemets, et seule la première IA était installée.
+- Une clé lue avec des options placées n'importe où (`kubectl get -n prod secret db -o yaml`), `~/.kube` copié en entier et `find ~/.aws -exec cat {} +` sont bloqués ; les commandes envoyées par `sshpass` ou `gcloud compute ssh`/`scp` sont jugées comme avec `ssh` et `scp`.
 
 ### À savoir
 
