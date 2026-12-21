@@ -1,4 +1,5 @@
 // https://code.claude.com/docs/en/sub-agents, /hooks et /permissions
+import { instructionsCompletes } from '../agents.mjs';
 import { niveauPour, cheminsBloques } from '../politique.mjs';
 import { GARDE, chaineJs, coupures, fusionnerHooks, lancerParNode, poserCle, trouverDansLeDepot, verifierListe, verifierObjet } from './hooks.mjs';
 
@@ -40,7 +41,7 @@ function repartir(existant, { politique, posees }, liste) {
 export default {
   nom: 'Claude Code',
   chemin: (a) => `.claude/agents/${a.nom}.md`,
-  rendre: (a) => `---\n# Généré par agentkit : modifier .agentkit/agents/${a.nom}.json\nname: ${a.nom}\ndescription: ${JSON.stringify(a.description)}\ntools: ${OUTILS[a.acces]}\n---\n\n${a.instructions.trim()}\n`,
+  rendre: (a, config) => `---\n# Généré par agentkit : modifier .agentkit/agents/${a.nom}.json\nname: ${a.nom}\ndescription: ${JSON.stringify(a.description)}\ntools: ${OUTILS[a.acces]}\n---\n\n${instructionsCompletes(a, config)}\n`,
   hooks: {
     chemin: CHEMIN,
     activer: 'ouvrir une nouvelle session dans le projet et approuver le dossier',

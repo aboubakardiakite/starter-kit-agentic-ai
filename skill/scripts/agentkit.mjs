@@ -11,21 +11,22 @@ import { FAMILLES } from './garde/regles.mjs';
 import { Erreur } from './erreur.mjs';
 import { cible, ecrire, exigerUtf8, garderBom, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
 import { verifierPlan } from './verification.mjs';
+import { ACCES, AGENTS, chargerAgents, controlerAgents, essai, exiger, lignesEssais } from './agents.mjs';
 import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
 const FIN = '<!-- agentkit:fin -->';
-const ACCES = ['lecture', 'edition', 'complet'];
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
 const MANIFESTE = '.agentkit/manifeste.json';
 const CONFIG = '.agentkit/config.json';
-const AGENTS = '.agentkit/agents';
 
 function verifierOutils(outils) {
   if (!Array.isArray(outils) || !outils.length) throw new Erreur('Aucune IA choisie. Exemple : init --outils claude,copilot,codex');
   const inconnus = outils.filter((o) => !Object.hasOwn(adapters, o));
   if (inconnus.length) throw new Erreur(`IA non prise en charge : ${inconnus.join(', ')}. Disponibles : ${Object.keys(adapters).join(', ')}`);
 }
+
+export { chargerAgents, essai };
 
 export function chargerConfig(racine) {
   const c = lireJson(racine, CONFIG, null);
@@ -34,21 +35,6 @@ export function chargerConfig(racine) {
   const config = migrer({ description: '', commandes: {}, regles: [], ...c });
   controlerPolitique(config);
   return config;
-}
-
-export function chargerAgents(racine) {
-  const d = cible(racine, AGENTS);
-  if (!fs.existsSync(d)) return [];
-  return fs.readdirSync(d).filter((f) => f.endsWith('.json')).sort().map((f) => {
-    const a = lireJson(racine, `${AGENTS}/${f}`);
-    const ko = (m) => { throw new Erreur(`Agent ${f} : ${m}`); };
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(a.nom ?? '')) ko('nom invalide (minuscules, chiffres et tirets)');
-    if (`${a.nom}.json` !== f) ko('le nom doit correspondre au fichier');
-    if (!a.description?.trim()) ko('description manquante');
-    if (!a.instructions?.trim()) ko('instructions manquantes');
-    if (!ACCES.includes(a.acces)) ko(`acces doit valoir ${ACCES.join(', ')}`);
-    return a;
-  });
 }
 
 // Un lien parmi les fichiers propres au kit ferait lire, écrire ou lancer autre chose. config.json et agents/ peuvent être des liens s'ils restent dans le projet.
@@ -179,7 +165,7 @@ export function planifier(racine, remplacer = []) {
   }
   // Le contrôle passe avant les hooks, les suppressions en dernier : un hook en place trouve toujours son contrôle.
   const garde = planifierGardeFous(racine, c, manifeste, ajouter);
-  for (const o of c.outils) for (const a of agents) ajouter(adapters[o].chemin(a), adapters[o].rendre(a), true);
+  for (const o of c.outils) for (const a of agents) ajouter(adapters[o].chemin(a), adapters[o].rendre(a, c), true);
 
   const poses = new Set(plan.map((p) => p.rel));
   for (const rel of Object.keys(manifeste.fichiers)) if (!poses.has(rel) && retirable(rel) && lire(racine, rel) !== null) ajouter(rel, null, true);
@@ -189,12 +175,14 @@ export function planifier(racine, remplacer = []) {
     ...Object.entries(c.commandes).filter(([, v]) => v.statut === 'a_valider').map(([n, v]) => `commande ${n} : ${v.commande} (trouvé dans ${v.source})`),
     ...c.regles.filter((r) => r.statut === 'a_valider').map((r) => `règle : ${r.texte} (origine : ${r.origine ?? 'inconnue'})`),
   ];
+  const verdict = controlerAgents(racine, c, agents);
   const code = sha(JSON.stringify(plan.map((p) => [p.rel, p.avant, p.apres, p.etat]))).slice(0, 8);
-  return { config: c, plan, orphelins, attente, code, manifeste, garde, avertissements: garde.avertissements, lignes: bloc.split('\n').length };
+  return { config: c, plan, orphelins, attente, code, manifeste, garde, agents: verdict, avertissements: garde.avertissements, lignes: bloc.split('\n').length };
 }
 
 export function brouillon(racine, remplacer) {
   const r = planifier(racine, remplacer);
+  exiger(r.agents.erreurs, 'Agents refusés, aucun brouillon écrit :');
   const base = cible(racine, '.agentkit/brouillon');
   fs.rmSync(base, { recursive: true, force: true });
   for (const p of r.plan) if (p.etat !== 'identique' && p.apres !== null) ecrire(path.join(base, p.rel), p.apres);
@@ -212,6 +200,7 @@ const unir = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map((l) =>
 
 export function appliquer(racine, code, remplacer) {
   const r = planifier(racine, remplacer);
+  exiger([...r.agents.erreurs, ...r.agents.bloquants], 'Agents refusés, rien n\'a été écrit :');
   const conflits = r.plan.filter((p) => p.etat === 'conflit');
   if (conflits.length) throw new Erreur(`Modifié à la main, rien n'a été écrit : ${conflits.map((p) => p.rel).join(', ')}`);
   if (code !== r.code) throw new Erreur('Code absent ou périmé, rien n\'a été écrit. Relancer brouillon et refaire valider.');
@@ -261,7 +250,7 @@ export function nouvelAgent(racine, nom, { description = '', acces = 'lecture', 
   const rel = `${AGENTS}/${nom}.json`;
   refuserLiens(racine);
   if (fs.existsSync(path.join(racine, rel))) throw new Erreur(`${rel} existe déjà`);
-  ecrire(cible(racine, rel), joli({ nom, description, acces, instructions }));
+  ecrire(cible(racine, rel), joli({ nom, description, acces, instructions, sources: [], commandes: [], essai: { etat: 'non_fait' } }));
   return rel;
 }
 
@@ -272,6 +261,8 @@ const direListe = (liste, debut) => { if (liste.length) dire(puces(liste, debut)
 
 function afficherBrouillon(racine, r) {
   if (r.attente.length) dire(`Pas encore validé, donc exclu :\n${puces(r.attente)}\n`);
+  if (Object.keys(r.agents.etats).length) dire(`Agents :\n${puces(lignesEssais(r.agents.etats))}\n`);
+  direListe(r.agents.alertes, 'ALERTE ');
   const ch = r.plan.filter((p) => p.etat !== 'identique');
   if (!ch.length) { dire('Tout est à jour.'); return; }
   if (ch.some((p) => estGarde(p.rel))) {
@@ -309,6 +300,7 @@ const AIDE = `agentkit : instructions et agents IA, validés par l'utilisateur
   nouvel-agent <nom> [--description …] [--acces lecture|edition|complet] [--instructions …]
   brouillon [--remplacer a,b]         montre les changements et donne un code
   appliquer --code <code> [--remplacer a,b]
+  essai <nom> --etat reussi|echoue --resume "…"  enregistre l'essai déclaré par l'IA
   verifier                            signale ce qui n'est plus à jour et prouve que les garde-fous refusent
 
   --racine <dossier>                  projet visé (dossier courant par défaut)`;
@@ -319,7 +311,7 @@ async function principal(argv) {
   for (let i = 0; i < reste.length; i++) {
     if (!reste[i].startsWith('--')) { libres.push(reste[i]); continue; }
     const cle = reste[i].slice(2);
-    if (!['racine', 'outils', 'code', 'remplacer', 'description', 'acces', 'instructions'].includes(cle)) throw new Erreur(`Option inconnue : --${cle}`);
+    if (!['racine', 'outils', 'code', 'remplacer', 'description', 'acces', 'instructions', 'etat', 'resume'].includes(cle)) throw new Erreur(`Option inconnue : --${cle}`);
     if (reste[i + 1] === undefined) throw new Erreur(`Valeur manquante pour --${cle}`);
     opts[cle] = reste[++i];
   }
@@ -334,6 +326,7 @@ async function principal(argv) {
       dire('Configuration : .agentkit/config.json'); break;
     }
     case 'nouvel-agent': dire(`Créé : ${nouvelAgent(racine, libres[0], opts)}`); break;
+    case 'essai': dire(`Essai enregistré : ${essai(racine, chargerConfig(racine), libres[0], opts)}`); break;
     case 'brouillon': afficherBrouillon(racine, brouillon(racine, liste(opts.remplacer))); break;
     case 'appliquer': {
       const ecrits = appliquer(racine, opts.code, liste(opts.remplacer));

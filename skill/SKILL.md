@@ -28,7 +28,9 @@ Tu proposes, l'utilisateur décide. `KIT` désigne `node <dossier de ce skill>/s
 2. Choisis l'accès le plus faible : `lecture` par défaut, `edition` pour modifier des fichiers, `complet` pour lancer aussi des commandes. L'utilisateur valide ce choix.
 3. `KIT nouvel-agent <nom> --description "Quand l'utiliser" --acces lecture`
 4. Complète `instructions` dans `.agentkit/agents/<nom>.json` : rôle, étapes, limites, format de sortie. Reste court et propre au projet.
-5. Reprends aux étapes 7 et 8. Si Codex est choisi, préviens que l'accès y est une consigne, pas un blocage.
+5. Dans la définition, liste `sources` (fichiers ou dossiers réels du projet, sans motif ni secret) et `commandes` (noms de commandes déjà validées). Un chemin entre accents graves dans `instructions` doit exister ; un chemin à créer s'écrit sans accents graves.
+6. Essai sur un cas réel, en lecture seule (ou dans un worktree temporaire si l'agent modifie des fichiers), après avoir prévenu l'utilisateur que cela consomme des tokens : `KIT essai <nom> --etat reussi|echoue --resume "une ligne"`. C'est ta déclaration, pas une preuve ; `echoue` bloque `appliquer`, et modifier l'agent ensuite annule l'essai.
+Reprends ensuite aux étapes 7 et 8 ci-dessus. Si Codex est choisi, préviens que l'accès y est une consigne, pas un blocage.
 
 ## Mettre à jour
 `KIT verifier`, puis `KIT init` pour les nouvelles commandes, puis étapes 7 et 8. En cas de conflit, montre-le et demande quelle version garder avant d'utiliser `--remplacer`.

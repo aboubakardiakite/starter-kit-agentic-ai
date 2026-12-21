@@ -1,4 +1,5 @@
 // https://learn.chatgpt.com/docs/agent-configuration/subagents
+import { instructionsCompletes } from '../agents.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { aDemander } from '../politique.mjs';
@@ -50,7 +51,7 @@ function reservesSousDossiers(dossiers) {
 export default {
   nom: 'Codex',
   chemin: (a) => `.codex/agents/${a.nom}.toml`,
-  rendre: (a) => `# Généré par agentkit : modifier .agentkit/agents/${a.nom}.json\nname = ${chaine(a.nom)}\ndescription = ${chaine(a.description)}\ndeveloper_instructions = ${bloc([CONSIGNE[a.acces], a.instructions.trim()].filter(Boolean).join('\n\n'))}\n`,
+  rendre: (a, config) => `# Généré par agentkit : modifier .agentkit/agents/${a.nom}.json\nname = ${chaine(a.nom)}\ndescription = ${chaine(a.description)}\ndeveloper_instructions = ${bloc([CONSIGNE[a.acces], instructionsCompletes(a, config)].filter(Boolean).join('\n\n'))}\n`,
   hooks: {
     chemin: CHEMIN,
     activer: 'approuver le projet, puis taper /hooks, relire le hook et l’approuver (à refaire si le hook change)',

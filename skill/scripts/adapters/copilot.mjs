@@ -1,4 +1,5 @@
 // https://docs.github.com/en/copilot/reference/custom-agents-configuration et /hooks-configuration
+import { instructionsCompletes } from '../agents.mjs';
 import { GARDE, coupures } from './hooks.mjs';
 
 // Réglages du dépôt lus par Copilot CLI (pas par l'agent cloud) ; disableAllHooks y coupe tous les hooks.
@@ -11,7 +12,7 @@ const COMMANDE = `node "${GARDE}" copilot`;
 export default {
   nom: 'GitHub Copilot',
   chemin: (a) => `.github/agents/${a.nom}.agent.md`,
-  rendre: (a) => `---\n# Généré par agentkit : modifier .agentkit/agents/${a.nom}.json\nname: ${a.nom}\ndescription: ${JSON.stringify(a.description)}\ntools: ${JSON.stringify(OUTILS[a.acces])}\n---\n\n${a.instructions.trim()}\n`,
+  rendre: (a, config) => `---\n# Généré par agentkit : modifier .agentkit/agents/${a.nom}.json\nname: ${a.nom}\ndescription: ${JSON.stringify(a.description)}\ntools: ${JSON.stringify(OUTILS[a.acces])}\n---\n\n${instructionsCompletes(a, config)}\n`,
   hooks: {
     chemin: '.github/hooks/agentkit.json',
     entier: true, // fichier propre au kit, jamais fusionné
