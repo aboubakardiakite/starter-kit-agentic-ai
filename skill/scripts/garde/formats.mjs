@@ -12,15 +12,19 @@ const NATIF_COPILOT = parmi('bash powershell view create edit str_replace_editor
   + 'list_bash read_bash stop_bash list_agents read_agent write_agent skill sql session_store_sql fetch_copilot_cli_documentation lexical_code_search semantic_code_search '
   + 'image_generation run_dynamic_workflow dynamic_workflows_manage');
 
+const FILTRES_MAX = 200;
+
 const estObjet = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 function texte(valeur, quoi) {
   if (typeof valeur !== 'string' || !valeur.trim()) throw new Error(`${quoi} absent ou illisible`);
   return valeur;
 }
 
-// Copilot peut envoyer les arguments en texte JSON, ou le patch seul.
+// Copilot peut envoyer les arguments en texte JSON, ou le patch seul. Au hook de Claude, il présente apply_patch sous le nom Edit.
+const PATCH = parmi('apply_patch Edit');
+const texteDuPatch = (args) => args.command ?? args.input ?? args.patch;
 function lireArguments(nom, args) {
-  if (nom === 'apply_patch' && typeof args === 'string' && !args.trimStart().startsWith('{')) return { command: args };
+  if (PATCH(nom) && typeof args === 'string' && !args.trimStart().startsWith('{')) return { command: args };
   const objet = typeof args === 'string' ? JSON.parse(args) : args ?? {};
   if (!estObjet(objet)) throw new Error('Arguments illisibles');
   return objet;
@@ -49,21 +53,32 @@ function lirePatch(patch) {
   return actions;
 }
 
+// « *.{js,env} » → « *.js », « *.env ». Les exclusions (« ! ») ne font rien lire de plus.
+function lireFiltres(glob) {
+  let motifs = [texte(glob, 'Filtre')];
+  while (motifs.some((m) => /\{[^{}]*\}/.test(m))) {
+    motifs = motifs.flatMap((m) => { const a = /\{([^{}]*)\}/.exec(m); return a ? a[1].split(',').map((x) => m.slice(0, a.index) + x + m.slice(a.index + a[0].length)) : [m]; });
+    if (motifs.length > FILTRES_MAX) throw new Error('Filtre trop large');
+  }
+  return [...new Set(motifs.flatMap((m) => m.split(/[\s,{}]+/)))].filter((m) => m && !m.startsWith('!'));
+}
+
+const cheminsCites = (args) => [args.file_path, args.notebook_path, args.path, args.paths].flat().filter((c) => c !== undefined && c !== null && c !== '');
+
 function lireFichiers(nom, args) {
-  const chemins = [args.file_path, args.notebook_path, args.path, args.paths].flat().filter((c) => c !== undefined && c !== null && c !== '');
+  const chemins = cheminsCites(args);
   if (!chemins.length && CHEMIN_REQUIS(nom)) throw new Error('Chemin absent');
   const type = LIT(nom) || (nom === 'str_replace_editor' && args.command === 'view') ? 'lire' : 'ecrire'; // outil inconnu : le plus prudent
   const actions = chemins.map((c) => ({ type, chemin: texte(c, 'Chemin') }));
   if (FILTRE(nom) && args.glob) {
-    const dossier = chemins[0] ?? '.';
-    for (const motif of texte(args.glob, 'Filtre').split(/[\s,{}]+/)) if (motif && !motif.startsWith('!')) actions.push({ type: 'lire', chemin: `${dossier}/${motif}` });
+    for (const chemin of chemins.length ? chemins : ['.']) for (const filtre of lireFiltres(args.glob)) actions.push({ type: 'lire', chemin, filtre });
   }
   return actions;
 }
 
 function traduire(ia, nom, args) {
   if (ia === 'copilot' ? !NATIF_COPILOT(nom) : nom.startsWith('mcp__')) return [{ type: 'mcp', outil: nom }];
-  if (nom === 'apply_patch') return lirePatch(args.command ?? args.input ?? args.patch);
+  if (nom === 'apply_patch' || (nom === 'Edit' && !cheminsCites(args).length)) return lirePatch(texteDuPatch(args));
   if (COMMANDE(nom)) return [{ type: 'commande', texte: texte(args.command, 'Commande') }];
   const actions = lireFichiers(nom, args);
   if (args.command !== undefined && nom !== 'str_replace_editor') actions.push({ type: 'commande', texte: texte(args.command, 'Commande') });
@@ -80,7 +95,7 @@ export function lireAction(ia, entree) {
   const [nomRecu, argsRecus] = ia === 'copilot' ? [entree.toolName, entree.toolArgs] : [entree.tool_name, entree.tool_input];
   const nom = texte(nomRecu, 'Nom de l’outil');
   const cwd = entree.cwd === undefined ? undefined : texte(entree.cwd, 'Dossier courant');
-  return traduire(ia, nom, lireArguments(nom, argsRecus)).map((a) => ({ ...a, cwd }));
+  return traduire(ia, nom, lireArguments(nom, argsRecus)).map((a) => ({ ...a, ...(a.chemin !== undefined && { litteral: true }), cwd }));
 }
 
 function consigne(ia, { niveau, famille }) {

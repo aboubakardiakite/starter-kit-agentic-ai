@@ -12,8 +12,8 @@ const GARDE = fileURLToPath(new URL('../skill/scripts/garde', import.meta.url));
 const politique = (plus = {}) => ({ familles: Object.fromEntries(FAMILLES.map((f) => [f.id, f.defaut])), chemins: [], commandes: [], mcpLecture: ['mcp__essai__lire', 'essai-lire'], parOutil: {}, secretsIgnores: [], ...plus });
 
 // Projet avec sa copie installée des garde-fous, comme chez l'utilisateur.
-function projet(p = politique()) {
-  const racine = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'garde-hook-')), 'projet');
+function projet(p = politique(), nom = 'projet') {
+  const racine = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'garde-hook-')), nom);
   fs.mkdirSync(path.join(racine, 'src'), { recursive: true });
   fs.writeFileSync(path.join(racine, 'src', 'a.js'), '');
   fs.cpSync(GARDE, path.join(racine, '.agentkit', 'garde'), { recursive: true });
@@ -126,8 +126,8 @@ test('Codex : patch', () => {
     [{ command: patch('*** Delete File: src/a.js').command.replaceAll('\n', '\r\n') }, 'deny'],
   ]) verifier('codex', 'apply_patch', args, attendu);
   assert.deepEqual(lireAction('codex', appel('codex', 'apply_patch', patch('*** Update File: a', '*** Move to: b', '@@', '*** Delete File: c'), '/p')), [
-    { type: 'ecrire', chemin: 'a', cwd: '/p' }, { type: 'supprimer', chemin: 'a', cwd: '/p' }, { type: 'ecrire', chemin: 'b', cwd: '/p' }, { type: 'supprimer', chemin: 'c', cwd: '/p' },
-  ]);
+    ['ecrire', 'a'], ['supprimer', 'a'], ['ecrire', 'b'], ['supprimer', 'c'],
+  ].map(([type, chemin]) => ({ type, chemin, litteral: true, cwd: '/p' })));
   for (const command of ['', 'n’importe quoi SECRET-1', '*** Begin Patch\n*** End Patch', '*** Begin Patch\n*** Delete File: a', '*** Begin Patch\n*** Rename File: SECRET-1\n*** End Patch', '*** Begin Patch\n*** Add File: a\n*** Rename File: b\n*** End Patch', '*** Begin Patch\n*** Move to: a\n*** End Patch', undefined]) {
     const s = lancer('codex', appel('codex', 'apply_patch', { command }));
     refuseSansReponse(s, /impossible/);
@@ -156,6 +156,45 @@ test('dossier courant : sous-dossier, et racine tirée de l’emplacement du scr
   verifier('claude', 'Bash', { command: 'rm -rf ..' }, 'deny', { cwd });
   verifier('copilot', 'edit', { path: '../.agentkit/politique.json' }, 'ask', { cwd });
   verifier('codex', 'apply_patch', { command: '*** Begin Patch\n*** Update File: ../.codex/hooks.json\n*** End Patch' }, 'deny', { cwd });
+});
+
+test('chemin d’outil : littéral, sans développement du shell', () => {
+  const ajout = (f) => ({ command: `*** Begin Patch\n*** Add File: ${f}\n+x\n*** End Patch` });
+  for (const nom of ['$dev', '%dev%', '`dev`', '[dev]']) {
+    const racine = projet(politique(), nom); const abs = (f) => path.join(racine, f); const o = { racine, cwd: racine };
+    verifier('claude', 'Write', { file_path: abs('.agentkit/politique.json') }, 'ask', o);
+    verifier('claude', 'Edit', { file_path: abs('.claude/settings.json') }, 'ask', o);
+    verifier('claude', 'Write', { file_path: abs('src/a.js') }, null, o);
+    verifier('claude', 'Grep', { pattern: 'x', path: racine, glob: '*.pem' }, 'deny', o);
+  }
+  const racine = projet(politique({ chemins: [{ motif: 'app/**', niveau: 'bloquer' }] })); const o = { racine, cwd: racine };
+  for (const f of ['app/$id.tsx', 'app/[id].tsx', 'app/id.tsx']) {
+    verifier('claude', 'Write', { file_path: path.join(racine, f) }, 'deny', o);
+    verifier('codex', 'apply_patch', ajout(f), 'deny', o);
+  }
+  for (const f of ['src/$id.tsx', 'src/[...slug].tsx', '~/x.js']) verifier('claude', 'Write', { file_path: f }, null, o);
+  verifier('copilot', 'edit', { path: '$x/../.agentkit/politique.json' }, 'ask', o);
+  verifier('copilot', 'edit', { path: '~/../.agentkit/politique.json' }, 'ask', o);
+  verifier('copilot', 'apply_patch', '*** Begin Patch\n*** Delete File: src/*\n*** End Patch', 'ask', o);
+});
+
+test('patch de Copilot reçu par le hook de Claude sous le nom Edit', () => {
+  const patch = (f) => `*** Begin Patch\n*** Update File: ${f}\n@@\n-x\n+y\n*** End Patch`;
+  for (const forme of [(p) => p, (p) => ({ command: p }), (p) => JSON.stringify({ command: p })]) {
+    verifier('claude', 'Edit', forme(patch('src/a.js')), null);
+    verifier('claude', 'Edit', forme(patch('.env')), 'deny');
+    verifier('claude', 'Edit', forme(patch('.agentkit/politique.json')), 'ask');
+  }
+  for (const args of ['autre texte', { command: 'ls' }, { command: '*** Begin Patch' }]) refuseSansReponse(lancer('claude', appel('claude', 'Edit', args)), /impossible/);
+});
+
+test('filtre de Grep : comparé aux secrets, fichiers cachés compris', () => {
+  const filtre = (glob, attendu, ia = 'claude') => verifier(ia, ia === 'claude' ? 'Grep' : 'grep', { pattern: 'x', glob }, attendu);
+  for (const glob of ['*.env', '**/*.env', 'src/*.env', '?env', '*env*', '[.]env', '*.local', '*.{js,env}', '*.{js,{ts,env}}', '*.js *.env', '.env*', '**/.env', '.env{,.local}', '*.pem', 'id_*']) filtre(glob, 'deny');
+  for (const glob of ['*', '**', '**/*', 'src/**', 'src/**/*', '*.ts', '*.{js,ts}', '**/*.{js,ts}', '*.json', '!*.env', '*.env.example', '$x.js']) filtre(glob, null);
+  filtre('*.env', 'deny', 'copilot');
+  fs.writeFileSync(path.join(r, 'cle.pem'), '');
+  for (const glob of ['*', '**', '**/*']) filtre(glob, null);
 });
 
 test('contrôle impossible : code 2, raison sans contenu', () => {

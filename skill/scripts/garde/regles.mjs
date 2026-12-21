@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
-import { developper, dossierRegenerable, entreeReelle, estIgnoreParGit, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
+import { developper, dossierRegenerable, entreeReelle, estIgnoreParGit, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lireScript, resoudreDossiers } from './lanceurs.mjs';
@@ -64,7 +64,8 @@ const plier = process.platform === 'linux' ? (x) => x : (x) => x.toLowerCase(); 
  * principal : dernier dossier courant connu, il décide ; dossiers : les autres possibles, qui font au plus demander ;
  * inconnu : le dossier courant peut aussi être ailleurs ; distant : conteneur ou autre machine ; machine : autre machine seulement ;
  * scripts, lanceurs : profondeur ; parametres : arguments reçus par le script jugé ;
- * find : points de départ du dernier find, que `{}` représente.
+ * find : points de départ du dernier find, que `{}` représente ;
+ * litteral : chemin donné par un outil, lu sans les règles du shell (variables, motifs, « ~ »).
  */
 class Juge {
   constructor(politique, racine, ia) {
@@ -124,11 +125,11 @@ class Juge {
       this.fichiers.add(cle);
       if (this.fichiers.size > FICHIERS_MAX) { this.incertain('Commande qui cite trop de fichiers'); return; }
       const secret = () => this.signaler('secrets', `accès à un fichier de secrets (${nomAffiche(mot)})`);
-      if (motifSecret(mot)) secret();
-      const abs = resoudre(mot, dossier);
+      if (!ctx.litteral && motifSecret(mot)) secret();
+      const abs = resoudre(mot, dossier, ctx.litteral);
       if (abs === null) { if (nomSecret(mot)) secret(); return; }
       const cibles = [abs];
-      if (estMotif(mot) && !ctx.distant) {
+      if (!ctx.litteral && estMotif(mot) && !ctx.distant) {
         cibles.push(...developper(abs, this.budget).slice(0, FICHIERS_MAX));
         if (this.budget.lectures <= 0) this.incertain('Motif de fichiers trop large');
       }
@@ -145,6 +146,16 @@ class Juge {
         if (protege) this.signaler('protection', `modification de ${lisible(protege)}`);
       }
     });
+  }
+
+  // Fichiers lus par une recherche dans dossier, limitée par un filtre.
+  examinerFiltre(dossier, filtre, ctx) {
+    if (filtreTotal(filtre)) return;
+    if (filtreSecret(filtre)) this.signaler('secrets', `recherche dans des fichiers de secrets (${nomAffiche(filtre)})`);
+    const abs = resoudre(dossier, ctx.principal, true);
+    this.examiner(path.join(abs, filtre), {}, ctx);
+    for (const f of developper(filtre, this.budget, abs).slice(0, FICHIERS_MAX)) this.examiner(f, {}, ctx);
+    if (this.budget.lectures <= 0) this.incertain('Filtre de recherche trop large');
   }
 
   noterEcrit(mot, ctx) {
@@ -165,11 +176,11 @@ class Juge {
   supprimer(mot, ctx, filtre = false) {
     if (!mot) return;
     if (mot.includes('{}') && ctx.find) { for (const d of ctx.find.departs) this.supprimer(mot.replaceAll('{}', d), { ...ctx, find: null }, ctx.find.filtre); return; }
-    const contenu = /(^|[\\/])(\*+|\.\*)[\\/]?$/.test(mot); // « dossier/* » vide le dossier
+    const contenu = !ctx.litteral && /(^|[\\/])(\*+|\.\*)[\\/]?$/.test(mot); // « dossier/* » vide le dossier
     const base = contenu ? mot.replace(/(\*+|\.\*)[\\/]?$/, '') || '.' : mot;
     const quoi = `suppression de ${lisible(mot)}`;
     this.depuisChaque(ctx, (dossier) => {
-      const abs = resoudre(base, dossier);
+      const abs = resoudre(base, dossier, ctx.litteral);
       if (abs === null) { this.signaler('suppression', `${quoi}, dont l’emplacement est inconnu`); return; }
       if (ctx.distant) { // les dossiers d'ici ne disent rien de ceux de là-bas, sauf la racine et le dossier personnel
         if (!filtre && estRacineOuMaison(abs)) this.signaler('suppression-hors-projet', `${quoi} dans un conteneur ou sur une autre machine`);
@@ -350,7 +361,8 @@ class Juge {
 }
 
 /**
- * @param {{ type: 'commande', texte: string, cwd?: string } | { type: 'lire' | 'ecrire' | 'supprimer', chemin: string, cwd?: string } | { type: 'mcp', outil: string }} action
+ * @param {{ type: 'commande', texte: string, cwd?: string } | { type: 'lire' | 'ecrire' | 'supprimer', chemin: string, cwd?: string, litteral?: boolean, filtre?: string } | { type: 'mcp', outil: string }} action
+ *   litteral : le chemin vient d'un outil et non d'un shell ; filtre : motif des fichiers lus dans le dossier chemin
  * @param {object} politique format de `gardeFous`, avec `secretsIgnores`
  * @param {string} racine racine du projet
  * @param {string} ia claude, copilot ou codex
@@ -358,7 +370,7 @@ class Juge {
  */
 export function decider(action, politique, racine, ia) {
   const juge = new Juge(politique, racine, ia);
-  const ctx = { principal: path.resolve(racine, action.cwd ?? '.'), precedent: null, dossiers: new Set(), inconnu: false, distant: false, machine: false, find: null, lanceurs: 0, scripts: 0, parametres: '' };
+  const ctx = { principal: path.resolve(racine, action.cwd ?? '.'), precedent: null, dossiers: new Set(), inconnu: false, distant: false, machine: false, find: null, lanceurs: 0, scripts: 0, parametres: '', litteral: action.litteral === true };
   if (action.type === 'commande') juge.jugerTexte(action.texte, ctx);
   else if (action.type === 'mcp') {
     if (!(politique.mcpLecture ?? []).includes(action.outil)) juge.signaler('mcp', `outil MCP ${lisible(String(action.outil), 100)}`);
@@ -366,6 +378,7 @@ export function decider(action, politique, racine, ia) {
     const supprime = action.type === 'supprimer';
     if (supprime) juge.supprimer(action.chemin, ctx);
     juge.examiner(action.chemin, { ecrit: action.type === 'ecrire', supprime }, ctx);
+    if (action.filtre) juge.examinerFiltre(action.chemin, action.filtre, ctx);
   } else throw new Error(`Action inconnue : ${action.type}`);
   return juge.verdict;
 }

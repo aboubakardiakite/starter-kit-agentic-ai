@@ -43,7 +43,9 @@ const VARIABLES = [
 const INCONNU = /\$[\w{(@*#?!-]|`|%\w+%/;
 
 // Chemin absolu, ou null s'il dépend d'une valeur inconnue. dossier : dossier courant, null s'il est inconnu.
-export function resoudre(texte, dossier) {
+// litteral : chemin donné par un outil, sans shell pour développer « ~ » ou « $nom ».
+export function resoudre(texte, dossier, litteral = false) {
+  if (litteral) return path.resolve(dossier ?? '/', texte);
   let t = texte.replace(/^~(?=$|[\\/])/, () => os.homedir()).replace(/^~([\w.-]+)(?=$|\/)/, (_, nom) => path.join(path.dirname(os.homedir()), nom));
   for (const [motif, valeur] of VARIABLES) t = t.replace(motif, valeur);
   if (INCONNU.test(t)) return null;
@@ -121,13 +123,24 @@ export function motifSecret(mot) {
   return Boolean(re && nom.split('*').length <= 5 && ['.env', '.env.local'].some((s) => re.test(s)));
 }
 
-// Fichiers existants désignés par un motif absolu. budget.lectures limite le nombre de dossiers lus ; à zéro, le résultat est partiel.
-export function developper(motif, budget) {
+// Filtre de recherche (Grep) : contrairement au shell, « * » y couvre aussi les fichiers cachés.
+const NOMS_SECRETS = ['.env', '.env.local', '.env.production', 'id_rsa', 'id_ed25519'];
+export const filtreTotal = (filtre) => /^[*\\/]+$/.test(filtre); // équivaut à l'absence de filtre
+export function filtreSecret(filtre) {
+  const nom = filtre.split(/[\\/]/).at(-1);
+  if (!estMotif(nom) || filtreTotal(nom)) return false;
+  if (nom.length > 255 || nom.split('*').length > 5) return true; // trop coûteux à comparer : prudence
+  const re = expression(nom);
+  return !re || NOMS_SECRETS.some((s) => re.test(s));
+}
+
+// Fichiers existants désignés par un motif absolu, ou relatif à depart. budget.lectures limite le nombre de dossiers lus ; à zéro, le résultat est partiel.
+export function developper(motif, budget, depart = null) {
   const dernier = motif.split(/[\\/]/).at(-1);
   const extension = /^[^.].*\.(\w+)$/.exec(dernier)?.[1];
   if (extension && !/^(pem|key|json)$/i.test(extension)) return []; // src/*.ts : aucun secret possible
-  const { root } = path.parse(motif);
-  let trouves = [root];
+  const { root } = depart === null ? path.parse(motif) : { root: '' };
+  let trouves = [depart ?? root];
   for (const segment of motif.slice(root.length).split(/[\\/]/).filter(Boolean)) {
     if (!estMotif(segment)) { trouves = trouves.map((d) => path.join(d, segment)); continue; }
     const re = segment.length <= 255 && segment.split('*').length <= 5 ? expression(segment) : /^/;
