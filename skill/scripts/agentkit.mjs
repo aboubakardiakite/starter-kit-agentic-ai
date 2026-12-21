@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanner } from './scan.mjs';
+import { REGLAGES_GIT, SANS_PROGRAMME_EXTERNE } from './garde/git.mjs';
 import adapters, { estGarde } from './adapters/index.mjs';
 import { dansDepot, DOSSIER_GARDE, GARDE, POLITIQUE, estControle } from './adapters/hooks.mjs';
 import { FAMILLES } from './garde/regles.mjs';
@@ -14,6 +15,7 @@ import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, pro
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
 const FIN = '<!-- agentkit:fin -->';
+process.env.NoDefaultCurrentDirectoryInExePath = '1'; // Windows : ne pas lancer un git.exe ou node.exe posé dans le projet
 const ACCES = ['lecture', 'edition', 'complet'];
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
 const MANIFESTE = '.agentkit/manifeste.json';
@@ -252,7 +254,7 @@ export function nouvelAgent(racine, nom, { description = '', acces = 'lecture', 
 
 function afficherDiff(racine, p) {
   const nul = '/dev/null';
-  const r = spawnSync('git', ['--no-pager', 'diff', '--no-index', '--no-color', '--', p.avant === null ? nul : p.rel, `.agentkit/brouillon/${p.rel}`], { cwd: racine, encoding: 'utf8' });
+  const r = spawnSync('git', [...REGLAGES_GIT, '--no-pager', 'diff', '--no-index', '--no-color', ...SANS_PROGRAMME_EXTERNE, '--', p.avant === null ? nul : p.rel, `.agentkit/brouillon/${p.rel}`], { cwd: racine, encoding: 'utf8' });
   console.log(r.error || !r.stdout ? p.apres : r.stdout);
 }
 

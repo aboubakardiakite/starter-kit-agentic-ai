@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.env.NoDefaultCurrentDirectoryInExePath = '1'; // Windows : ne pas lancer un node.exe ou git.exe posé dans le dossier courant
+
 const RANG = ['autoriser', 'demander', 'bloquer'];
 const racine = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 let etape = 'l’entrée du hook est illisible';

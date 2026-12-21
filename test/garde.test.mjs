@@ -229,3 +229,14 @@ test('repondre : rien si autorisé, erreur si le niveau est inconnu', () => {
   assert.equal(repondre('copilot', { niveau: 'demander', famille: null, raison: 'Quoi.' }).code, 0);
   assert.throws(() => repondre('claude', { niveau: 'autre', famille: null, raison: '' }));
 });
+
+test('git : un faux dépôt (HEAD, config, objects, refs) ne fait lancer aucun programme', { skip: process.platform === 'win32' }, async () => {
+  const { estIgnoreParGit } = await import('../skill/scripts/garde/chemins.mjs');
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'faux-depot-')));
+  for (const x of ['objects', 'refs']) { fs.mkdirSync(path.join(d, x)); fs.writeFileSync(path.join(d, x, '.gitkeep'), ''); }
+  fs.writeFileSync(path.join(d, 'HEAD'), 'ref: refs/heads/main\n');
+  fs.writeFileSync(path.join(d, 'm.sh'), '#!/bin/sh\n: > "$(dirname "$0")/temoin"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(d, 'config'), '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = ./m.sh\n');
+  assert.equal(estIgnoreParGit(d, 'dist'), false);
+  assert.equal(fs.existsSync(path.join(d, 'temoin')), false);
+});

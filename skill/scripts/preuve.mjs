@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import adapters from './adapters/index.mjs';
-import { DOSSIER_GARDE, GARDE, dansDepot } from './adapters/hooks.mjs';
+import { DOSSIER_GARDE, GARDE, POLITIQUE, dansDepot } from './adapters/hooks.mjs';
 import { FAMILLES, decider } from './garde/regles.mjs';
 import { lireAction } from './garde/formats.mjs';
 import { niveauPour } from './politique.mjs';
@@ -90,14 +90,19 @@ function lireReponse(r) {
 // Le dossier du contrôle doit contenir exactement les fichiers du kit, octet pour octet (fins de ligne mises à part).
 export function differencesControle(racine) {
   const kit = fs.readdirSync(SOURCE_GARDE).filter((n) => n.endsWith('.mjs')).sort();
+  const reelle = fs.realpathSync(racine);
+  // Un lien suivi par Node déplace la résolution des imports relatifs : ni dossier ni fichier du contrôle ne doit en être un.
+  const lien = (rel) => { try { return fs.realpathSync(path.join(racine, rel)) !== path.join(reelle, rel); } catch { return false; } };
+  const liens = ['.agentkit', DOSSIER_GARDE, POLITIQUE].filter(lien).map((rel) => `${rel} est un lien symbolique`);
+  if (liens.length) return liens;
   const dossier = path.join(racine, DOSSIER_GARDE);
   let presents;
   try { presents = fs.readdirSync(dossier); } catch { return ['dossier absent']; }
   const diff = [];
   for (const n of kit) {
-    const installe = presents.includes(n) ? lire(path.join(dossier, n)) : null;
-    if (installe === null) diff.push(`${n} manquant`);
-    else if (unix(installe) !== unix(lire(path.join(SOURCE_GARDE, n)))) diff.push(`${n} modifié`);
+    if (!presents.includes(n)) { diff.push(`${n} manquant`); continue; }
+    if (!fs.lstatSync(path.join(dossier, n)).isFile()) diff.push(`${n} est un lien symbolique ou n’est pas un fichier ordinaire`);
+    else if (unix(lire(path.join(dossier, n))) !== unix(lire(path.join(SOURCE_GARDE, n)))) diff.push(`${n} modifié`);
   }
   for (const n of presents) if (!kit.includes(n)) diff.push(`${n} en trop`);
   return diff;
@@ -168,6 +173,7 @@ export async function prouver(racine, r, scan, { erreurs, alertes, preuves }) {
     fiable[ia] = false;
     const coupe = (limites[ia] ?? []).some((l) => l.coupe);
     if (coupe) { erreurs.push(...limites[ia].filter((l) => l.coupe).map((l) => l.texte)); continue; }
+    if ((limites[ia] ?? []).some((l) => l.incertain)) continue; // dit en alerte : non prouvé
     const chemin = adapters[ia].hooks.chemin;
     let json = null;
     try { json = JSON.parse(lire(path.join(racine, chemin)) ?? 'null'); } catch { /* fichier illisible : traité comme sans hook */ }

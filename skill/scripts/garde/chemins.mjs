@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { REGLAGES_GIT } from './git.mjs';
+
+process.env.NoDefaultCurrentDirectoryInExePath = '1'; // Windows : ne pas lancer un git.exe posé dans le dossier courant
 
 const WINDOWS = process.platform === 'win32';
 const LIENS_MAX = 20;
@@ -99,7 +102,7 @@ export function dossierRegenerable(rel) {
   const i = segments.findIndex((s) => REGENERABLES.has(s));
   return i < 0 ? null : segments.slice(0, i + 1).join('/');
 }
-export const estIgnoreParGit = (racine, dossier) => spawnSync('git', ['-C', racine, 'check-ignore', '-q', '--', `./${dossier}/`], { stdio: 'ignore', timeout: 1000, windowsHide: true }).status === 0;
+export const estIgnoreParGit = (racine, dossier) => spawnSync('git', [...REGLAGES_GIT, '-C', racine, 'check-ignore', '-q', '--', `./${dossier}/`], { stdio: 'ignore', timeout: 1000, windowsHide: true }).status === 0;
 
 // --- Motifs du shell ---
 
