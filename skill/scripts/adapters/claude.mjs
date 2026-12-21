@@ -55,8 +55,11 @@ export default {
       }
       return permissions === avant ? json : poserCle(json, 'permissions', permissions);
     },
-    // Règles à retenir dans le manifeste, pour ne retirer plus tard que celles du kit.
-    posees: (existant, contexte) => Object.fromEntries(LISTES.map((l) => [l, repartir(existant, contexte, l).ajoutees])),
+    // Règles du kit présentes dans le fichier avant et après la fusion : le manifeste les retient, pour ne retirer que celles-là.
+    posees(existant, contexte) {
+      const parListe = (choisir) => Object.fromEntries(LISTES.map((l) => [l, choisir(repartir(existant, contexte, l))]));
+      return { avant: parListe(({ actuelles, siennes }) => actuelles.filter((x) => !siennes.includes(x))), apres: parListe(({ ajoutees }) => ajoutees) };
+    },
     avertir: ({ existant }) => (existant?.disableAllHooks === true ? [`${CHEMIN} contient disableAllHooks : les hooks sont coupés, le contrôle ne tournera pas.`] : []),
   },
 };

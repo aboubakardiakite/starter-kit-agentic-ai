@@ -25,7 +25,19 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const unix = (s) => s.replace(/\r\n/g, '\n'); // Git peut convertir les fins de ligne sous Windows
 const joli = (o) => JSON.stringify(o, null, 2) + '\n';
 const lire = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
-const ecrire = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
+// Écrit à côté puis renomme : un échec laisse l'ancien fichier intact. Les droits et les liens symboliques sont gardés.
+function ecrire(f, s) {
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const etat = fs.statSync(f, { throwIfNoEntry: false });
+  if (etat) fs.accessSync(f, fs.constants.W_OK); // renommer ignorerait la lecture seule
+  const final = etat ? fs.realpathSync(f) : f;
+  const temporaire = `${final}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(temporaire, s, { flag: 'wx', mode: etat?.mode });
+    if (etat) fs.chmodSync(temporaire, etat.mode);
+    fs.renameSync(temporaire, final);
+  } catch (e) { fs.rmSync(temporaire, { force: true }); throw e; }
+}
 function lireJson(racine, rel, defaut) {
   const t = lire(path.join(racine, rel));
   if (t === null) return defaut;
@@ -133,11 +145,10 @@ function planifierGardeFous(racine, config, manifeste, ajouter) {
     ajouter(POLITIQUE, joli(politique), true);
   }
   const depot = dansDepot(racine);
-  const regles = {}; const reglesAvant = {}; const avertissements = [];
+  const regles = {}; const avertissements = [];
   for (const [ia, { hooks }] of Object.entries(adapters)) {
     const actif = actifs && config.outils.includes(ia);
     const posees = manifeste.regles?.[ia] ?? (ia === 'claude' ? { deny: manifeste.interdits ?? [] } : {}); // interdits : ancien manifeste
-    reglesAvant[ia] = posees;
     // Le fichier partagé d'une IA non choisie n'est analysé que si le kit y a laissé quelque chose.
     const trace = () => !hooks.entier && (lire(path.join(racine, hooks.chemin))?.includes(DOSSIER_GARDE) || Object.values(posees).some((l) => l.length));
     if (!actif && !trace()) continue;
@@ -145,11 +156,10 @@ function planifierGardeFous(racine, config, manifeste, ajouter) {
     const contexte = { actif, politique: actif ? politique : null, posees, depot };
     const apres = hooks.fusionner(existant, contexte);
     if (hooks.entier || JSON.stringify(existant ?? {}) !== JSON.stringify(apres)) ajouter(hooks.chemin, joli(apres), hooks.entier);
-    if (!actif) continue;
     if (hooks.posees) regles[ia] = hooks.posees(existant, contexte);
-    avertissements.push(...hooks.avertir({ existant, politique, depot }));
+    if (actif) avertissements.push(...hooks.avertir({ existant, politique, depot }));
   }
-  return { politique, actifs, regles, reglesAvant, avertissements };
+  return { politique, actifs, regles, avertissements };
 }
 
 // Directement dans le dossier du contrôle : un manifeste trafiqué (« garde/../../src/app.js ») ne doit rien faire supprimer d'autre.
@@ -221,11 +231,8 @@ function ecrireOuSupprimer(abs, contenu) {
   try { fs.rmdirSync(path.dirname(abs)); } catch { /* dossier encore utilisé */ }
 }
 
-// { ia: { deny, ask } } : toutes les règles de l'un ou de l'autre.
-function unir(a, b) {
-  const listes = (ia) => ['deny', 'ask'].map((l) => [l, [...new Set([...(a[ia]?.[l] ?? []), ...(b[ia]?.[l] ?? [])])]]);
-  return Object.fromEntries(Object.keys({ ...a, ...b }).map((ia) => [ia, Object.fromEntries(listes(ia))]));
-}
+// Règles de l'un ou de l'autre : { deny, ask }.
+const unir = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map((l) => [l, [...new Set([...(a[l] ?? []), ...(b[l] ?? [])])]]));
 
 export function appliquer(racine, code, remplacer) {
   const r = planifier(racine, remplacer);
@@ -233,25 +240,38 @@ export function appliquer(racine, code, remplacer) {
   if (conflits.length) throw new Erreur(`Modifié à la main, rien n'a été écrit : ${conflits.map((p) => p.rel).join(', ')}`);
   if (code !== r.code) throw new Erreur('Code absent ou périmé, rien n\'a été écrit. Relancer brouillon et refaire valider.');
   const ecrits = r.plan.filter((p) => p.etat !== 'identique');
-  const noter = (fichiers, regles) => ecrire(cible(racine, MANIFESTE), joli({ fichiers, regles }));
 
-  // Le manifeste passe d'abord, avec les règles d'avant et d'après : si une écriture échoue, le kit sait encore lesquelles sont à lui.
+  // Le manifeste suit chaque écriture. Une règle écrite par le kit doit toujours pouvoir être retirée, une règle de l'utilisateur jamais :
+  // les règles d'avant valent jusqu'à l'écriture de leur fichier, celles d'après dès qu'elle a réussi, les deux seulement pendant qu'elle a lieu.
   const connus = { ...r.manifeste.fichiers };
-  const regles = unir(r.garde.reglesAvant, r.garde.regles);
-  try { noter(connus, regles); } catch (e) { throw new Erreur(`${MANIFESTE} : ${e.message}. Rien n'a été écrit.`); }
-  ecrits.forEach((p, i) => {
-    try { ecrireOuSupprimer(cible(racine, p.rel), p.apres); } catch (e) {
-      try { noter(connus, regles); } catch { /* le manifeste du début suffit pour reprendre */ }
-      const noms = (l) => l.map((x) => x.rel).join(', ') || 'rien';
-      throw new Erreur(`Écriture interrompue sur ${p.rel} : ${e.message}\nDéjà écrit : ${noms(ecrits.slice(0, i))}\nPas écrit : ${noms(ecrits.slice(i))}\nCorriger la cause, puis relancer brouillon.`);
+  const regles = Object.fromEntries(Object.entries(r.garde.regles).map(([ia, { avant }]) => [ia, avant]));
+  const noter = (fichiers, plus = {}) => ecrire(cible(racine, MANIFESTE), joli({ fichiers, regles: { ...regles, ...plus } }));
+  try { noter(connus); } catch (e) { throw new Erreur(`${MANIFESTE} : ${e.message}. Rien n'a été écrit.`); }
+
+  const faits = []; let enCours = null; let incertain = false;
+  try {
+    for (const p of ecrits) {
+      enCours = p.rel;
+      const ia = Object.keys(regles).find((x) => adapters[x].hooks.chemin === p.rel);
+      if (ia) { noter(connus, { [ia]: unir(regles[ia], r.garde.regles[ia].apres) }); incertain = true; }
+      ecrireOuSupprimer(cible(racine, p.rel), p.apres);
+      faits.push(p.rel);
+      if (p.entier && p.apres !== null) connus[p.rel] = sha(unix(p.apres)); else delete connus[p.rel];
+      if (ia) { regles[ia] = r.garde.regles[ia].apres; enCours = MANIFESTE; noter(connus); incertain = false; }
     }
-    if (p.entier && p.apres !== null) connus[p.rel] = sha(unix(p.apres)); else delete connus[p.rel];
-  });
+  } catch (e) {
+    try { noter(connus); incertain = false; } catch { /* dit ci-dessous si cela compte */ }
+    const reste = ecrits.map((p) => p.rel).filter((rel) => !faits.includes(rel));
+    throw new Erreur([`Écriture interrompue sur ${enCours} : ${e.message}`, `Déjà écrit : ${faits.join(', ') || 'rien'}`, `Pas écrit : ${reste.join(', ') || 'rien'}`,
+      ...(incertain ? ['Ne pas changer les règles de permission à la main avant d\'avoir relancé : le kit pourrait les prendre pour les siennes.'] : []),
+      'Corriger la cause, puis relancer brouillon.'].join('\n'));
+  }
 
   const fichiers = Object.fromEntries(r.orphelins.map((f) => [f, r.manifeste.fichiers[f]]));
   for (const p of r.plan) if (p.entier && p.apres !== null) fichiers[p.rel] = sha(unix(p.apres));
+  for (const ia of Object.keys(regles)) regles[ia] = r.garde.regles[ia].apres;
   try {
-    noter(fichiers, r.garde.regles);
+    noter(fichiers);
     fs.rmSync(path.join(racine, '.agentkit/brouillon'), { recursive: true, force: true });
   } catch (e) { throw new Erreur(`Tout est écrit, sauf la mise à jour finale de .agentkit : ${e.message}\nCorriger la cause, puis relancer brouillon.`); }
   return ecrits.map((p) => p.rel);

@@ -24,7 +24,7 @@ export function migrer(config) {
 }
 
 // Un motif est comparé à un chemin relatif à la racine, écrit avec des « / » : les autres formes ne correspondraient à rien.
-const motifPossible = (motif) => motif === motif.trim() && !/^(~(\/|$)|[a-z]:)|\\/i.test(motif) && motif.replace(/^\.\//, '').replace(/\/$/, '').split('/').every((s) => !['', '.', '..'].includes(s));
+const motifPossible = (motif) => motif === motif.trim() && !/^(!|~(\/|$)|[a-z]:)|\\/i.test(motif) && motif.replace(/^\.\//, '').replace(/\/$/, '').split('/').every((s) => !['', '.', '..'].includes(s));
 
 // Une faute de frappe rendrait un garde-fou inactif sans le dire : elle arrête tout.
 export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
@@ -43,7 +43,7 @@ export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
     if (!Array.isArray(g[champ]) || g[champ].some((r) => typeof r?.motif !== 'string' || !r.motif.trim() || !NIVEAUX.includes(r.niveau))) ko(`gardeFous.${champ}`, `liste de { motif, niveau } attendue, niveau parmi ${NIVEAUX.join(', ')}`);
   }
   const impossible = g.chemins.find((c) => !motifPossible(c.motif));
-  if (impossible) ko('gardeFous.chemins', `le motif « ${impossible.motif} » ne correspondrait jamais. L'écrire depuis la racine du projet, avec des « / », sans « / » au début, « .. » ni espace autour, ex. : db/migrations`);
+  if (impossible) ko('gardeFous.chemins', `le motif « ${impossible.motif} » ne correspondrait jamais. L'écrire depuis la racine du projet, avec des « / », sans « / » ni « ! » au début, « .. » ou espace autour, ex. : db/migrations`);
   textes(g.mcpLecture, 'gardeFous.mcpLecture');
   textes(secretsIgnores, 'secretsIgnores');
   if (!estObjet(g.parOutil)) ko('gardeFous.parOutil', 'objet attendu');

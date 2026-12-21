@@ -107,7 +107,7 @@ test('un garde-fou mal écrit est refusé, car il serait inactif sans le dire', 
     [(g) => { g.parOutil = { codex: { mpc: 'autoriser' } }; }, /mpc/],
     [(g) => { g.chemin = [{ motif: 'prive', niveau: 'bloquer' }]; }, /champ inconnu « chemin »/],
     [(g) => { g.famille = g.familles; delete g.familles; }, /champ inconnu « famille »/],
-    ...['/prive', '../prive', 'a/../prive', 'prive\\x', ' prive', 'prive ', 'a//b', './', '~/prive', 'C:/prive'].map((motif) => [(g) => { g.chemins = [{ motif, niveau: 'bloquer' }]; }, /gardeFous\.chemins.*ne correspondrait jamais/]),
+    ...['/prive', '../prive', 'a/../prive', 'prive\\x', ' prive', 'prive ', 'a//b', './', '~/prive', 'C:/prive', '!prive'].map((motif) => [(g) => { g.chemins = [{ motif, niveau: 'bloquer' }]; }, /gardeFous\.chemins.*ne correspondrait jamais/]),
   ]) {
     const r = projet(); init(r, ['claude']); regler(r, (c) => changer(c.gardeFous));
     assert.throws(() => planifier(r), motif, changer.toString());
@@ -358,6 +358,99 @@ test('manifeste impossible à écrire : rien d’autre n’est écrit', { skip: 
   fs.chmodSync(path.join(r, '.agentkit/manifeste.json'), 0o444);
   assert.throws(() => poser(r), /manifeste\.json.*rien n'a été écrit/i);
   for (const f of ['AGENTS.md', CLAUDE, GARDE]) assert.ok(!existe(r, f), f);
+});
+
+// Invariant : une règle écrite par l'utilisateur n'est jamais retirée par le kit, une règle écrite par le kit peut toujours l'être.
+const MANIFESTE = '.agentkit/manifeste.json';
+const PUSH = 'Bash(git push *)'; const SIENNE = 'Bash(ls)';
+const ajouterRegle = (r, regle) => { const s = json(r, CLAUDE); s.permissions ??= {}; (s.permissions.ask ??= []).push(regle); fs.writeFileSync(path.join(r, CLAUDE), JSON.stringify(s)); };
+const regles = (r) => { const { deny = [], ask = [] } = json(r, CLAUDE).permissions ?? {}; return { deny, ask }; };
+const temporaires = (r) => fs.readdirSync(r, { recursive: true }).map(String).filter((f) => f.endsWith('.tmp') && !f.startsWith('.git'));
+// Fait échouer le remplacement d'un fichier, à partir de son n-ième.
+function bloquerEcriture(t, fin, depuis = 1, jusque = Infinity) {
+  let n = 0; const vrai = fs.renameSync;
+  return t.mock.method(fs, 'renameSync', (de, vers) => {
+    if (String(vers).endsWith(fin)) { n += 1; if (n >= depuis && n <= jusque) throw Object.assign(new Error('ENOSPC: plein'), { code: 'ENOSPC' }); }
+    return vrai(de, vers);
+  });
+}
+
+test('installation interrompue sur chaque fichier, puis réglage à la main : l’invariant tient', (t) => {
+  const manifestes = [1, 2, 3, 4].map((n) => [MANIFESTE, n, n]); // un seul échec, à chaque écriture du manifeste
+  for (const [fichier, depuis, jusque] of [['AGENTS.md'], [CLAUDE], [CODEX], [COPILOT], [GARDE], [MANIFESTE], ...manifestes]) for (const regle of [PUSH, SIENNE, null]) {
+    const cas = `${fichier} ${depuis ?? ''} ${regle}`;
+    const r = projet({ ...PAQUET, [CLAUDE]: '{"permissions":{"deny":["Read(./a)"]}}' }); init(r, TOUS);
+    const { code } = planifier(r);
+    const panne = bloquerEcriture(t, fichier, depuis, jusque);
+    assert.throws(() => appliquer(r, code), /ENOSPC/, cas);
+    panne.mock.restore();
+    assert.deepEqual(temporaires(r), [], cas);
+    const dejaAuKit = regles(r).ask.includes(PUSH);
+    if (regle && !(regle === PUSH && dejaAuKit)) ajouterRegle(r, regle);
+    const attendu = regle && !(regle === PUSH && dejaAuKit) ? [regle] : [];
+    poser(r);
+    assert.ok(regles(r).ask.includes(PUSH), cas);
+    regler(r, (c) => { c.gardeFous.familles = {}; }); poser(r);
+    assert.deepEqual(regles(r), { deny: ['Read(./a)'], ask: attendu }, cas);
+    assert.equal(json(r, CLAUDE).hooks, undefined, cas);
+  }
+});
+
+test('retrait interrompu sur chaque fichier, puis réglage à la main : l’invariant tient', (t) => {
+  for (const [fichier, depuis, jusque] of [['AGENTS.md'], [CLAUDE], [CODEX], [MANIFESTE], ...[1, 2, 3, 4].map((n) => [MANIFESTE, n, n])]) for (const regle of [PUSH, SIENNE]) {
+    const cas = `${fichier} ${depuis ?? ''} ${regle}`;
+    const r = equiper(); const equipe = json(r, '.agentkit/config.json').gardeFous.familles;
+    regler(r, (c) => { c.gardeFous.familles = {}; });
+    const { code } = planifier(r);
+    const panne = bloquerEcriture(t, fichier, depuis, jusque);
+    assert.throws(() => appliquer(r, code), /ENOSPC/, cas);
+    panne.mock.restore();
+    const encoreAuKit = regles(r).ask.includes(PUSH);
+    if (regle === SIENNE || !encoreAuKit) ajouterRegle(r, regle);
+    const attendu = regle === SIENNE || !encoreAuKit ? [regle] : [];
+    poser(r);
+    assert.deepEqual(regles(r), { deny: [], ask: attendu }, cas);
+    regler(r, (c) => { c.gardeFous.familles = equipe; }); poser(r);
+    regler(r, (c) => { c.gardeFous.familles = {}; }); poser(r);
+    assert.deepEqual(regles(r), { deny: [], ask: attendu }, cas);
+  }
+});
+
+test('une règle du kit retirée à la main, puis remise, est à l’utilisateur', () => {
+  const r = equiper();
+  const s = json(r, CLAUDE); delete s.permissions; fs.writeFileSync(path.join(r, CLAUDE), JSON.stringify(s));
+  regler(r, (c) => { c.gardeFous.familles = { mcp: 'demander' }; }); poser(r);
+  ajouterRegle(r, PUSH);
+  regler(r, (c) => { c.gardeFous.familles = {}; }); poser(r);
+  assert.deepEqual(regles(r), { deny: [], ask: [PUSH] });
+});
+
+test('disque plein : aucun fichier abîmé, aucun fichier temporaire', (t) => {
+  for (const fin of [MANIFESTE, CLAUDE, 'AGENTS.md', POLITIQUE]) {
+    const r = equiper(); const avant = lire(r, fin);
+    regler(r, (c) => { c.gardeFous.familles = { secrets: 'demander' }; });
+    const { code } = planifier(r); const vrai = fs.writeFileSync; const nom = path.basename(fin);
+    const panne = t.mock.method(fs, 'writeFileSync', (f, texte, options) => {
+      if (!path.basename(String(f)).startsWith(nom)) return vrai(f, texte, options);
+      vrai(f, String(texte).slice(0, 20), options);
+      throw Object.assign(new Error('ENOSPC: plein'), { code: 'ENOSPC' });
+    });
+    assert.throws(() => appliquer(r, code), /ENOSPC/);
+    panne.mock.restore();
+    assert.equal(lire(r, fin), avant, fin);
+    assert.deepEqual(temporaires(r), [], fin);
+    assert.doesNotThrow(() => poser(r), fin);
+  }
+});
+
+test('droits du fichier et lien symbolique conservés', { skip: process.platform === 'win32' }, () => {
+  const r = projet({ ...PAQUET, 'conf/reglages.json': '{}' }); init(r, ['claude']);
+  fs.chmodSync(path.join(r, 'conf/reglages.json'), 0o600);
+  fs.mkdirSync(path.join(r, '.claude')); fs.symlinkSync('../conf/reglages.json', path.join(r, CLAUDE));
+  poser(r);
+  assert.ok(fs.lstatSync(path.join(r, CLAUDE)).isSymbolicLink());
+  assert.ok(json(r, 'conf/reglages.json').hooks);
+  assert.equal(fs.statSync(path.join(r, 'conf/reglages.json')).mode & 0o777, 0o600);
 });
 
 test('un manifeste trafiqué ne fait rien supprimer hors du dossier du contrôle', () => {
