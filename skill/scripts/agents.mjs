@@ -25,8 +25,10 @@ const PROFONDEUR_MAX = 30;
 
 const liste = (v) => (v === undefined ? [] : v);
 
-// Un nom de commande entre dans du Markdown : lettres, chiffres et _ . : / @ - seulement.
-export const nomCommandeValide = (n) => typeof n === 'string' && n.length > 0 && n.length <= 200 && /^[\p{L}\p{N}_.:/@-]+$/u.test(n);
+// Un nom de commande s'affiche tel quel s'il est fait de lettres, chiffres et _ . : / @ - ; tout autre nom passe par code().
+const NOM_SIMPLE = /^[\p{L}\p{N}_.:/@-]+$/u;
+const NOM_AFFICHE_MAX = 200;
+export const nomAffiche = (n) => (n.length <= NOM_AFFICHE_MAX && NOM_SIMPLE.test(n) ? n : code(n.length > NOM_AFFICHE_MAX ? `${n.slice(0, NOM_AFFICHE_MAX)}…` : n));
 
 // Texte de projet en code Markdown, sur une ligne : le délimiteur est plus long que toute suite d'accents graves du texte.
 export function code(texte) {
@@ -45,7 +47,7 @@ export function chargerAgent(racine, f) {
   if (a === null || typeof a !== 'object' || Array.isArray(a)) ko('une définition est un objet JSON');
   const inconnues = Object.keys(a).filter((k) => !CLES.includes(k));
   if (inconnues.length) ko(`clé inconnue : ${inconnues.slice(0, 5).join(', ')} (clés admises : ${CLES.join(', ')})`);
-  if (!NOM.test(a.nom ?? '')) ko('nom invalide (minuscules, chiffres et tirets)');
+  if (typeof a.nom !== 'string' || !NOM.test(a.nom)) ko('nom invalide (minuscules, chiffres et tirets)');
   if (`${a.nom}.json` !== f) ko('le nom doit correspondre au fichier');
   if (typeof a.description !== 'string' || !a.description.trim()) ko('description manquante');
   if (typeof a.instructions !== 'string' || !a.instructions.trim()) ko('instructions manquantes');
@@ -116,6 +118,12 @@ export function lignesEssais(etats) {
   });
 }
 
+// L'existence d'un chemin du projet : true, false (absent, nom impossible), ou null si le système n'a pas pu répondre (droits, boucle de liens…).
+function presence(abs) {
+  if (abs.includes('\0')) return false;
+  try { return fs.lstatSync(abs, { throwIfNoEntry: false }) !== undefined; } catch (e) { return ['ENAMETOOLONG', 'ENOENT', 'ENOTDIR'].includes(e.code) ? false : null; }
+}
+
 // --- Sources : fichiers ou dossiers ordinaires du projet ---
 
 const estGlob = (t) => t.includes('*');
@@ -136,12 +144,14 @@ function probleme(racine, config, texte) {
   if (interne(rel)) return 'est le dossier interne de Git, pas une source';
   if (secret(rel)) return 'est un fichier de secrets, qu\'un agent ne doit pas lire';
   let reel;
-  try { reel = fs.realpathSync(abs); } catch { return 'n\'existe pas'; }
+  const inconnu = (e) => (['ENAMETOOLONG', 'ENOENT', 'ENOTDIR'].includes(e.code) ? 'n\'existe pas' : { incertain: `n'a pas pu être vérifié (${e.code ?? 'erreur'})` });
+  try { reel = fs.realpathSync(abs); } catch (e) { return inconnu(e); }
   let fin;
-  try { fin = relatif(fs.realpathSync(racine), reel); } catch { return 'n\'existe pas'; }
+  try { fin = relatif(fs.realpathSync(racine), reel); } catch (e) { return inconnu(e); }
   if (fin === null) return 'est hors du projet (lien symbolique)';
   if (interne(fin) || secret(fin)) return 'mène à un fichier de secrets ou interne, qu\'un agent ne doit pas lire';
-  const etat = fs.statSync(reel, { throwIfNoEntry: false });
+  let etat;
+  try { etat = fs.statSync(reel, { throwIfNoEntry: false }); } catch (e) { return inconnu(e); }
   if (!etat || !(etat.isFile() || etat.isDirectory())) return 'n\'est ni un fichier ni un dossier ordinaire';
   return null;
 }
@@ -167,19 +177,26 @@ function sansLigne(texte) {
   }
   return t;
 }
-const JOKERS = new Set(['*', '<', '{', '[', '…']);
+// `src/a.py::test_x`, `app/main.py:app`, `docs/a.md#titre` : seule la partie avant ::, : ou # compte quand le fichier a une extension.
+function avantReference(t) {
+  const i = t.search(/[:#]/);
+  if (i <= 0) return t;
+  const tete = t.slice(0, i);
+  return avecExtension(tete.slice(tete.lastIndexOf('/') + 1)) ? tete : t;
+}
+const JOKERS = new Set(['*', '<', '{', '[', '…', '$']);
 
 // Le chemin que désigne un passage entre accents graves, ou null si ce n'en est pas un : { complet, fixe } (fixe : dossier avant le premier joker).
 function candidat(racine, span) {
   if (!span || span.length > CHEMIN_MAX || /\s/.test(span) || span.includes('://') || /[()\\|]/.test(span)) return null;
   if (/^([@/~]|[A-Za-z]:)/.test(span)) return null;
-  const t = nfc(sansLigne(span));
+  const t = nfc(avantReference(sansLigne(span)));
   if (!t.includes('/')) return null;
   const segments = t.split('/').filter((s) => s && s !== '.');
   if (!segments.length || segments.includes('..')) return null; // hors du projet : pas contrôlé ici
   if (dossierRegenerable(segments.join('/'))) return null; // régénérable : peut ne pas exister
   const [premier] = segments;
-  const existe = !JOKERS.has(premier[0]) && fs.lstatSync(path.join(racine, premier), { throwIfNoEntry: false }) !== undefined;
+  const existe = !JOKERS.has(premier[0]) && presence(path.join(racine, premier)) !== false;
   if (!existe && !avecExtension(segments.at(-1))) return null;
   let i = 0; while (i < t.length && !JOKERS.has(t[i])) i += 1;
   const fixe = i === t.length ? t : t.slice(0, i).slice(0, t.slice(0, i).lastIndexOf('/') + 1);
@@ -203,10 +220,10 @@ function passages(texte) {
 function indexer(racine) {
   const suffixes = new Set(); let complet = true; let n = 0;
   const pile = [''];
-  while (pile.length && complet) {
+  while (pile.length && n <= ENTREES_MAX) {
     const rel = pile.pop();
     let entrees;
-    try { entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true }); } catch { complet = false; break; }
+    try { entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true }); } catch { complet = false; continue; } // un dossier illisible n'arrête pas le reste
     for (const e of entrees) {
       if (++n > ENTREES_MAX) { complet = false; break; }
       if (e.name === '.git') continue;
@@ -232,7 +249,8 @@ function controlerAgent(racine, config, a, contexte) {
     for (const s of sources) {
       if (estGlob(s) && !/\p{Cc}/u.test(s)) { ko(`source \`${s}\` est un motif, pas une source : citer le fichier ou le dossier`); continue; }
       const p = probleme(racine, config, s);
-      if (p) ko(`source \`${s}\` ${p}`);
+      if (p?.incertain) alertes.push(`Agent ${a.nom} : source \`${s}\` ${p.incertain}`);
+      else if (p) ko(`source \`${s}\` ${p}`);
     }
   }
   if (commandes.length > COMMANDES_MAX) ko(`trop de commandes (${commandes.length}, ${COMMANDES_MAX} au maximum)`);
@@ -254,7 +272,10 @@ function controlerAgent(racine, config, a, contexte) {
       for (const [span, c] of vus) {
         // Un chemin se retrouve depuis la racine, ou par la fin de son chemin ailleurs dans le projet. Un motif ne demande que son dossier fixe.
         const cherche = c.fixe;
-        if (!cherche || fs.lstatSync(path.join(racine, cherche), { throwIfNoEntry: false })) continue;
+        if (!cherche) continue;
+        const sur = presence(path.join(racine, cherche));
+        if (sur === true) continue;
+        if (sur === null) { alertes.push(`Agent ${a.nom} : instructions : \`${span}\` n'a pas pu être vérifié`); continue; }
         contexte.index ??= indexer(racine);
         if (contexte.index.suffixes.has(cherche)) continue;
         if (!contexte.index.complet) alertes.push(`Agent ${a.nom} : instructions : \`${span}\` introuvable, mais le projet n'a pas été parcouru en entier`);
@@ -309,13 +330,13 @@ export function essai(racine, config, nom, { etat, resume }) {
 
 export function reperes(a, config) {
   const sources = liste(a.sources);
-  const commandes = liste(a.commandes).filter((n) => nomCommandeValide(n) && Object.hasOwn(config.commandes ?? {}, n) && config.commandes[n].statut === 'valide' && typeof config.commandes[n].commande === 'string');
+  const commandes = liste(a.commandes).filter((n) => Object.hasOwn(config.commandes ?? {}, n) && config.commandes[n].statut === 'valide' && typeof config.commandes[n].commande === 'string');
   if (!sources.length && !commandes.length) return '';
   const l = ['## Repères du projet'];
   if (sources.length) l.push('', 'Sources :', ...sources.map((s) => `- ${code(s)}`));
   if (commandes.length) {
     l.push('', 'Commandes :');
-    for (const n of commandes) { const v = config.commandes[n]; l.push(`- ${n} : ${code(v.commande)}${v.dossier && v.dossier !== '.' ? ` (depuis ${code(v.dossier)})` : ''}`); }
+    for (const n of commandes) { const v = config.commandes[n]; l.push(`- ${nomAffiche(n)} : ${code(v.commande)}${v.dossier && v.dossier !== '.' ? ` (depuis ${code(v.dossier)})` : ''}`); }
   }
   return l.join('\n');
 }

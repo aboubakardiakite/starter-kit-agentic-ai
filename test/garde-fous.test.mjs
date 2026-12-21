@@ -18,7 +18,7 @@ const SOURCE = fileURLToPath(new URL('../skill/scripts/garde', import.meta.url))
 const TOUS = ['claude', 'copilot', 'codex'];
 const CLAUDE = '.claude/settings.json'; const COPILOT = '.github/hooks/agentkit.json'; const CODEX = '.codex/hooks.json';
 const GARDE = '.agentkit/garde/garde.mjs'; const POLITIQUE = '.agentkit/politique.json';
-const TOUJOURS = ['deploiement', 'mcp', 'protection', 'push', 'push-force', 'secrets', 'suppression', 'suppression-hors-projet'];
+const TOUJOURS = ['base-modification', 'base-suppression', 'deploiement', 'mcp', 'protection', 'push', 'push-force', 'secrets', 'suppression', 'suppression-hors-projet'];
 const PAQUET = { 'package.json': '{"scripts":{"test":"jest"}}' };
 
 function projet(fichiers = PAQUET, git = true) {
@@ -54,7 +54,9 @@ test('init propose les familles utiles au projet, selon les indices du scan', ()
   assert.equal(config.gardeFous.familles.push, 'demander');
   assert.equal(config.gardeFous.familles.secrets, 'bloquer');
   assert.match(infos.join('\n'), /Garde-fous proposés/);
-  assert.deepEqual(familles(init(projet({ 'a/schema.sql': '' }), TOUS).config), [...TOUJOURS, 'base-modification', 'base-suppression'].sort());
+  assert.deepEqual(familles(init(projet({ 'a/schema.sql': '' }), TOUS).config), TOUJOURS);
+  // Un projet Liquibase en YAML ou XML sans indice du scan est protégé aussi.
+  assert.deepEqual(familles(init(projet({ 'db/changelog/master.yaml': 'databaseChangeLog: []' }), TOUS).config), TOUJOURS);
 });
 
 test('un secret trouvé est couvert par la famille, sans doublon dans chemins', async () => {
@@ -506,7 +508,7 @@ test('brouillon résume les garde-fous avant les différences', () => {
   const resume = stdout.slice(0, stdout.indexOf('\n==='));
   assert.match(resume, /Supprimer des fichiers : demander.*rm src\/exemple\.js/);
   assert.match(resume, /Lire ou modifier les clés et mots de passe : bloquer/);
-  assert.match(resume, /Modifier la base de données : non activé/);
+  assert.match(resume, /Modifier la base de données : demander.*psql/);
   assert.match(resume, /MCP.*Codex : autoriser/);
   for (const m of ['npm publish *', 'prive', 'mcp__x__lire']) assert.ok(resume.includes(m), m);
   assert.ok(resume.includes('Codex ne sait pas demander : ces actions y seront bloquées'));
@@ -578,7 +580,7 @@ test('verifier suit les niveaux par IA et ne prouve pas une famille autorisée o
   assert.match(preuves, /^suppression : accord demandé \(Claude Code\), autorisé \(GitHub Copilot\), bloqué \(Codex\)$/m);
   assert.equal(v.alertes.filter((a) => /Non protégé, par choix/.test(a)).length, 1);
   assert.match(v.alertes.join('\n'), /Non protégé, par choix : .*push.*mcp|Non protégé, par choix : .*mcp.*push/);
-  assert.match(v.alertes.join('\n'), /Non activé, rien trouvé dans le projet : .*base-modification/);
+  assert.doesNotMatch(v.alertes.join('\n'), /rien trouvé dans le projet/);
   assert.doesNotMatch(v.alertes.join('\n'), /par choix : .*base-/);
 });
 
@@ -1345,4 +1347,16 @@ test('déploiement : toujours proposé, jamais remis après un retrait, et dit �
   const alertes = (await verifier(r)).alertes.join('\n');
   assert.match(alertes, /Non protégé, par choix : .*deploiement/);
   assert.doesNotMatch(alertes, /rien trouvé dans le projet : .*deploiement/);
+});
+
+test('base : familles toujours proposées, retirées sans retour, signalées sur une configuration ancienne sans les ajouter', async () => {
+  const r = equiper();
+  regler(r, (c) => { delete c.gardeFous.familles['base-suppression']; });
+  const { config } = init(r); assert.equal(config.gardeFous.familles['base-suppression'], undefined);
+  poser(r);
+  assert.match((await verifier(r)).alertes.join('\n'), /Non protégé, par choix : .*base-suppression/);
+  const vieux = projet({ ...PAQUET, '.agentkit/config.json': JSON.stringify({ version: 2, outils: ['claude'], gardeFous: { familles: { secrets: 'bloquer' } } }) });
+  const infos = init(vieux).infos.join('\n');
+  assert.match(infos, /base-modification.*base-suppression|base-suppression.*base-modification/);
+  assert.deepEqual(familles(init(vieux).config), ['secrets']);
 });

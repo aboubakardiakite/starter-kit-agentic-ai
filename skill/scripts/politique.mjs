@@ -9,10 +9,9 @@ export const NIVEAUX = ['bloquer', 'demander', 'autoriser'];
 const VIDE = () => ({ familles: {}, chemins: [], commandes: [], mcpLecture: [], parOutil: {} });
 const estObjet = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 
-// Familles utiles au projet, au niveau par défaut. Base seulement si le scan en a trouvé des indices.
-export function proposer(scan) {
-  const utile = ({ id }) => !id.startsWith('base-') || scan.indices.base.length > 0;
-  return { ...VIDE(), familles: Object.fromEntries(FAMILLES.filter(utile).map((f) => [f.id, f.defaut])) };
+// Toutes les familles, au niveau par défaut : un projet peut toucher une base sans que le scan en voie l'indice (changelogs Liquibase en YAML ou XML).
+export function proposer() {
+  return { ...VIDE(), familles: Object.fromEntries(FAMILLES.map((f) => [f.id, f.defaut])) };
 }
 
 // Configuration version 1 ou 2 → version 2, sans modifier l'original. Relancer la migration ne change rien.

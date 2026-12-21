@@ -273,7 +273,7 @@ test('4 : texte et nom de commande ne sortent pas de leur Markdown', () => {
   regler(r, (c) => { c.commandes.test.commande = '`x'; });
   assert.ok(planifier(r).plan.find((p) => p.rel === 'AGENTS.md').apres.includes('- test : `` `x ``\n'));
   regler(r, (c) => { c.commandes['a\n## Piège'] = { commande: 'x', statut: 'valide', source: 'utilisateur' }; });
-  assert.throws(() => planifier(r), /Nom de commande.*Piège/s);
+  assert.doesNotThrow(() => planifier(r));
 });
 
 test('R43 : changer une commande citée après un essai réussi remet l\'essai à non_fait', () => {
@@ -296,7 +296,7 @@ test('8 : commandes déclarées sans accès pour les lancer : alerte', () => {
 test('mineurs : commande validée sans texte, sauts de ligne visibles, état non_fait dit une fois', () => {
   const r = equipe({ commandes: ['test'] });
   regler(r, (c) => { delete c.commandes.test.commande; });
-  assert.throws(() => planifier(r), /commande test.*texte/s);
+  assert.throws(() => planifier(r), /commande "test".*texte/s);
   const s = equipe({ sources: ['a\nb: ligne forgée'] });
   let m; try { brouillon(s); } catch (e) { m = e.message; }
   assert.ok(m.includes('<U+000A>') && m.split('\n').every((l, i) => i === 0 || l.startsWith('- ')), m);
@@ -314,4 +314,103 @@ test('agents sans sources : octets identiques à ceux d\'avant, pour les trois I
   assert.equal(lire(r, '.claude/agents/ancien.md'), `---\n${tete}name: ancien\ndescription: "d \\"x\\""\ntools: Read, Grep, Glob, Edit, Write\n---\n\nFais ceci.\nPuis cela.\n`);
   assert.equal(lire(r, '.github/agents/ancien.agent.md'), `---\n${tete}name: ancien\ndescription: "d \\"x\\""\ntools: ["read","search","edit"]\n---\n\nFais ceci.\nPuis cela.\n`);
   assert.equal(lire(r, '.codex/agents/ancien.toml'), `${tete}name = "ancien"\ndescription = "d \\"x\\""\ndeveloper_instructions = \'\'\'\nTu peux modifier des fichiers. Ne lance pas de commande qui change le projet.\n\nFais ceci.\nPuis cela.\n\'\'\'\n`);
+});
+
+const sansPile = (s) => !/\n\s+at |RangeError|TypeError|ERR_[A-Z_]+|ENAMETOOLONG|ELOOP|EACCES/.test(s.stderr + s.stdout);
+const kitVerifier = (r) => spawnSync(process.execPath, [KIT, 'verifier', '--racine', r], { encoding: 'utf8' });
+const DEFINITION = { nom: 'relecteur', description: 'd', acces: 'lecture', instructions: 'Lis le code.', sources: ['src/b.js'] };
+
+test('verifier de bout en bout : définitions bizarres, jamais de trace, toujours les preuves', () => {
+  const longue = `src/${'x'.repeat(300)}.js`;
+  const brut = (o) => JSON.stringify({ ...DEFINITION, ...o });
+  const table = {
+    tableau: '[]', nul: 'null', vide: '', espace: '   ', texte: '"x"', nombre: '12', bom: `\uFEFF${brut({})}`,
+    'nom en tableau': brut({ nom: ['relecteur'] }), 'nom nombre': brut({ nom: 12 }), 'accès objet': brut({ acces: {} }),
+    'description objet': brut({ description: { a: 1 } }), 'sources nombres': brut({ sources: [1, 2] }), 'sources texte': brut({ sources: 'src' }),
+    'commandes objets': brut({ commandes: [{}] }), 'source nul': brut({ sources: ['a\u0000b'] }), 'source longue': brut({ sources: [longue] }),
+    'essai nul': brut({ essai: null }), 'essai tableau': brut({ essai: [] }), 'essai état inconnu': brut({ essai: { etat: 'x' } }),
+    proto: '{"__proto__":{"x":1},"nom":"relecteur","description":"d","acces":"lecture","instructions":"i"}',
+    'chemin trop long': brut({ instructions: `Voir \`${longue}\`.` }), 'chemin nul': brut({ instructions: 'Voir `src/a\u0000b.js`.' }),
+    'chemin boucle': brut({ instructions: 'Voir `boucle/x.json`.' }), 'chemin illisible': brut({ instructions: 'Voir `prive/x.json`.' }),
+    'accents seuls': brut({ instructions: '`'.repeat(50000) }), 'accents mêlés': brut({ instructions: '`a/b.c` ``d/e.f` `` ```'.repeat(5000) }),
+    'octets invalides': Buffer.from([0x7b, 0xff, 0xfe, 0x7d]),
+  };
+  const r = equipe({ sources: ['src/b.js'] }); poser(r);
+  fs.symlinkSync('boucle', path.join(r, 'boucle'));
+  fs.mkdirSync(path.join(r, 'prive')); fs.chmodSync(path.join(r, 'prive'), 0);
+  try {
+    for (const [nom, contenu] of Object.entries(table)) {
+      fs.writeFileSync(path.join(r, DEF('relecteur')), contenu);
+      const s = kitVerifier(r);
+      assert.ok(sansPile(s), `${nom} : ${s.stderr}${s.stdout.slice(0, 300)}`);
+      assert.match(s.stdout, /^PREUVE /m, nom);
+      if (!/^(bom)$/.test(nom)) assert.match(s.stdout, /ERREUR .*relecteur/, nom);
+    }
+  } finally { fs.chmodSync(path.join(r, 'prive'), 0o755); }
+});
+
+test('verifier : configurations bizarres, jamais de trace', () => {
+  for (const [nom, f] of Object.entries({ 'commande nulle': (c) => { c.commandes.x = null; }, 'commande texte': (c) => { c.commandes.x = 'npm test'; }, 'commandes tableau': (c) => { c.commandes = []; }, 'texte nombre': (c) => { c.commandes.test.commande = 12; } })) {
+    const r = equipe({ commandes: ['test'] }); poser(r); regler(r, f);
+    const s = kitVerifier(r);
+    assert.ok(sansPile(s), `${nom} : ${s.stderr}`);
+    assert.equal(s.status, 1, nom);
+  }
+});
+
+test('R44 : un chemin illisible ou en boucle devient une alerte', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const r = equipe({ sources: ['src/b.js'], instructions: 'Voir `boucle/x.json` et `prive/x.json`.' });
+  fs.symlinkSync('boucle', path.join(r, 'boucle')); fs.mkdirSync(path.join(r, 'prive')); fs.chmodSync(path.join(r, 'prive'), 0);
+  try {
+    const d = lignes(r);
+    assert.deepEqual(d.erreurs, []);
+    assert.equal(d.alertes.filter((a) => /n'a pas pu être vérifié/.test(a)).length, 2);
+  } finally { fs.chmodSync(path.join(r, 'prive'), 0o755); }
+});
+
+test('R44 : un nom impossible (octet nul, nom trop long) n\'existe pas', () => {
+  const d = lignes(equipe({ sources: ['src/b.js'], instructions: 'Voir `src/a\u0000b.js` et `src/' + 'y'.repeat(300) + '.js`.' }));
+  assert.equal(d.erreurs.length, 2);
+  assert.ok(d.erreurs.every((e) => /n'existe pas dans le projet/.test(e)));
+});
+
+test('R44 mineur : un dossier illisible n\'arrête pas le parcours', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const r = equipe({ sources: ['src/b.js'], instructions: 'Voir `com/acme/billing/Facture.java`.' });
+  fs.mkdirSync(path.join(r, 'zz')); fs.chmodSync(path.join(r, 'zz'), 0);
+  try { const d = lignes(r); assert.deepEqual(d.erreurs, []); assert.ok(!d.alertes.some((a) => /introuvable/.test(a)), d.alertes.join()); } finally { fs.chmodSync(path.join(r, 'zz'), 0o755); }
+});
+
+test('R44 mineur : formes honnêtes avec ::, :, #, $', () => {
+  const r = equipe({ sources: ['src/b.js'], instructions: 'Voir `src/b.js::test_x`, `src/b.js:app`, `src/b.js#titre`, `src/$NOM/x.js`, `src/b.js:12:5`.' });
+  assert.deepEqual(lignes(r).erreurs, []);
+  assert.equal(lignes(equipe({ instructions: 'Voir `src/absent.js::test_x`.' })).erreurs.length, 1);
+});
+
+test('R47 : un nom de commande avec espace ou symboles traverse init, validation, brouillon, appliquer et verifier', async () => {
+  const r = projet({ 'package.json': '{"scripts":{"test":"jest"}}', 'Mon Projet/package.json': '{"scripts":{"test":"jest","lint":"x"}}', "l'app (c#)/package.json": '{"scripts":{"test":"jest"}}' });
+  init(r, ['claude']);
+  regler(r, (c) => { for (const v of Object.values(c.commandes)) v.statut = 'valide'; });
+  assert.ok(Object.keys(json(r, '.agentkit/config.json').commandes).some((n) => n.includes(' ')));
+  brouillon(r); poser(r);
+  const a = lire(r, 'AGENTS.md');
+  assert.match(a, /^- `Mon Projet:test` : `.*test.*`/m);
+  assert.match(a, /^- test : `/m);
+  const v = await verifier(r);
+  assert.ok(v.preuves.length > 0); assert.deepEqual(v.erreurs, []);
+});
+
+test('R47 : un nom hostile reste dans son bloc de code, dans AGENTS.md et dans l\'agent', () => {
+  const r = equipe({ commandes: ['x`\n## Piège'] }); modifier(r, 'relecteur', (a) => { a.acces = 'complet'; });
+  regler(r, (c) => { c.commandes['x`\n## Piège'] = { commande: 'echo', statut: 'valide', source: 'utilisateur' }; c.commandes['n'.repeat(300)] = { commande: 'echo', statut: 'valide', source: 'utilisateur' }; });
+  poser(r);
+  for (const f of ['AGENTS.md', '.claude/agents/relecteur.md']) {
+    const t = lire(r, f);
+    assert.doesNotMatch(t, /^## Piège/m, f);
+    assert.ok(t.includes('- ``x` ## Piège`` : '), f);
+  }
+  assert.ok(!lire(r, 'AGENTS.md').includes('n'.repeat(201)));
+});
+
+test('nom de définition : un texte', () => {
+  refuse(equipe({ nom: ['relecteur'] }), /relecteur/);
 });

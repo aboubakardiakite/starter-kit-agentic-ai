@@ -132,12 +132,8 @@ export async function prouver(racine, r, scan, { erreurs, alertes, preuves }) {
 
   // Familles sans effet : une seule ligne chacune des deux sortes.
   const actives = FAMILLES.filter((f) => outils.some((ia) => niveauPour(politique, ia, f.id) !== 'autoriser'));
-  const sansIndice = (f) => !(f.id in politique.familles) && f.id.startsWith('base-') && !scan.indices.base.length;
-  const inactives = FAMILLES.filter((f) => !actives.includes(f));
-  const rien = inactives.filter(sansIndice); const choix = inactives.filter((f) => !sansIndice(f));
-  const liste = (fs_) => fs_.map((f) => `${f.titre} (${f.id})`).join(' ; ');
-  if (choix.length) alertes.push(`Non protégé, par choix : ${liste(choix)}`);
-  if (rien.length) alertes.push(`Non activé, rien trouvé dans le projet : ${liste(rien)}`);
+  const choix = FAMILLES.filter((f) => !actives.includes(f));
+  if (choix.length) alertes.push(`Non protégé, par choix : ${choix.map((f) => `${f.titre} (${f.id})`).join(' ; ')}`);
 
   // Règles personnelles : simulées si un exemple s'en tire sans risque d'erreur, c'est-à-dire sans joker.
   const regles = [];

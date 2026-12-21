@@ -11,7 +11,7 @@ import { FAMILLES } from './garde/regles.mjs';
 import { Erreur } from './erreur.mjs';
 import { cible, ecrire, exigerUtf8, garderBom, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
 import { verifierPlan } from './verification.mjs';
-import { ACCES, AGENTS, chargerAgents, chargerTous, code, controlerAgents, essai, exiger, lignesEssais, nomCommandeValide } from './agents.mjs';
+import { ACCES, AGENTS, chargerAgents, chargerTous, code, controlerAgents, essai, exiger, lignesEssais, nomAffiche } from './agents.mjs';
 import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes, sensiblesExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
@@ -34,10 +34,10 @@ export function chargerConfig(racine) {
   verifierOutils(c.outils);
   const config = migrer({ description: '', commandes: {}, regles: [], ...c });
   controlerPolitique(config);
+  if (typeof config.commandes !== 'object' || config.commandes === null || Array.isArray(config.commandes)) throw new Erreur(`${CONFIG} : commandes doit être un objet { nom: { commande, statut } }`);
   for (const [nom, v] of Object.entries(config.commandes)) {
-    if (v?.statut !== 'valide') continue;
-    if (!nomCommandeValide(nom)) throw new Erreur(`Nom de commande invalide : ${visible(JSON.stringify(nom))}. Lettres, chiffres et _ . : / @ - seulement.`);
-    if (typeof v.commande !== 'string' || !v.commande.trim()) throw new Erreur(`La commande ${nom} est validée sans texte de commande dans .agentkit/config.json.`);
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Erreur(`${CONFIG} : la commande ${visible(JSON.stringify(nom))} doit être un objet { commande, statut }`);
+    if (v.statut === 'valide' && (typeof v.commande !== 'string' || !v.commande.trim())) throw new Erreur(`La commande ${visible(JSON.stringify(nom))} est validée sans texte de commande dans ${CONFIG}.`);
   }
   return config;
 }
@@ -69,12 +69,14 @@ export function init(racine, outils) {
   const avant = lireJson(racine, CONFIG, null);
   const c = migrer({ langue: 'fr', description: '', outils: [], commandes: {}, regles: [], ...avant });
   const nouvelles = !avant?.gardeFous?.familles; // proposées une fois : les choix faits ensuite sont gardés, même {}
-  if (nouvelles) c.gardeFous.familles = proposer(scan).familles;
+  if (nouvelles) c.gardeFous.familles = proposer().familles;
   controlerPolitique(c);
   if (outils) c.outils = [...new Set(outils)];
   verifierOutils(c.outils);
   const infos = [];
   if (nouvelles) infos.push(`Garde-fous proposés, à valider ou changer dans gardeFous.familles : ${FAMILLES.filter((f) => c.gardeFous.familles[f.id]).map((f) => `${f.titre} (${f.id} : ${f.defaut})`).join(' ; ')}`);
+  const sansBase = ['base-modification', 'base-suppression'].filter((id) => !nouvelles && !(id in c.gardeFous.familles));
+  if (sansBase.length) infos.push(`Familles de garde-fous absentes de gardeFous.familles, non ajoutées : ${sansBase.join(', ')} (Liquibase, Flyway, SQL : à ajouter si le projet touche une base)`);
   for (const [nom, d] of Object.entries(scan.commandes)) {
     const actuel = c.commandes[nom];
     if (!actuel) { c.commandes[nom] = { ...d, statut: 'a_valider' }; infos.push(`Commande à valider : ${nom} → ${d.commande} (${d.source})`); }
@@ -96,7 +98,7 @@ function section(c) {
   const cmds = Object.entries(c.commandes).filter(([, v]) => v.statut === 'valide');
   if (cmds.length) {
     l.push('## Commandes', '');
-    for (const [nom, v] of cmds) l.push(`- ${nom} : ${code(v.commande)}${v.dossier && v.dossier !== '.' ? ` (depuis ${code(v.dossier)})` : ''}`);
+    for (const [nom, v] of cmds) l.push(`- ${nomAffiche(nom)} : ${code(v.commande)}${v.dossier && v.dossier !== '.' ? ` (depuis ${code(v.dossier)})` : ''}`);
     l.push('');
   }
   const regles = c.regles.filter((r) => r.statut === 'valide');
