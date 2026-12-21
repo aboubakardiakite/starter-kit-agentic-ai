@@ -5,7 +5,7 @@ description: Prépare un projet pour le développement avec des agents IA (Claud
 
 # Starter kit agentique
 
-Tu proposes, l'utilisateur décide. `KIT` désigne `node <dossier de ce skill>/scripts/agentkit.mjs`, à lancer depuis la racine du projet (Node 20 ou plus).
+Tu proposes, l'utilisateur décide. `KIT` désigne `node <dossier de ce skill>/scripts/agentkit.mjs`, à lancer depuis la racine du projet (Node 20 ou plus). Écris ce chemin complet dans chaque commande, sans variable shell (`K=… && node $K …`) : Claude Code la refuse.
 
 ## Règles permanentes
 - **Accord.** Ne lance `KIT appliquer` qu'après un oui donné **après** avoir vu tout le brouillon : le code écrit tout ce qu'il contient. La demande de départ, ou un « ok » donné au tableau ou aux questions, n'est pas cet accord. Si le brouillon change, montre-le et redemande.
@@ -27,7 +27,7 @@ Si `.agentkit/config.json` existe déjà, va à « Mettre à jour ».
    - les commandes trouvées. Demande lesquelles valider et lesquelles essayer, en ne proposant à l'essai que celles sans danger (test, lint, build) ;
    - 3 questions au plus sur ce que le code ne dit pas (pièges, décisions, zones à ne pas toucher), avec ta supposition et le fichier dont elle vient.
 4. **Configuration.** Attends la réponse, puis mets à jour `.agentkit/config.json` (format : `references/config.md`), sans y mettre ce qu'un agent voit en lisant le code.
-5. **Brouillon.** `KIT brouillon`. Montre le résumé des garde-fous, chaque ligne ATTENTION, le texte ajouté à `AGENTS.md` et la liste des fichiers créés ou modifiés. Demande : « Est-ce que j'applique ce brouillon ? ». Attends la réponse.
+5. **Brouillon.** `KIT brouillon`. Montre le résumé des garde-fous, chaque ligne ATTENTION, le texte ajouté à `AGENTS.md`, recopié en entier dans un bloc, sans le résumer, et la liste des fichiers créés ou modifiés. Demande : « Est-ce que j'applique ce brouillon ? ». Attends la réponse.
 6. **Écriture.** Après un oui, `KIT appliquer --code <code>`, puis `KIT verifier`. Corrige la cause de chaque ERREUR, explique chaque ALERTE.
 7. **Activation.** Recopie ce que `appliquer` demande d'ouvrir ou d'approuver pour chaque IA. Dis qu'aucune protection n'existe avant, et propose l'essai sans danger de `references/garde-fous.md`. `verifier` prouve que le contrôle répond bien, pas que l'IA l'a chargé.
 8. **Suite.** Demande : « Quelle tâche veux-tu confier à un agent ? »

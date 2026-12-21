@@ -143,6 +143,27 @@ test('les règles qui protègent l’utilisateur sont dans les textes', () => {
   for (const attendu of [/^1\. .*[Aa]rrête/m, /^2\. .*[Ee]xplique/m, /^3\. .*[^]*terminal/m]) assert.match(refus, attendu);
 });
 
+test('le cas d’essai d’un agent n’est pas cité par l’agent, et contient un défaut connu ou le dit', () => {
+  const texte = doc('references/agents.md');
+  const etape = partie(texte, '5. Essayer'); const avant = etape.slice(0, etape.indexOf('**Refusé**'));
+  assert.match(avant, /cité nulle part dans l'agent/);
+  assert.match(avant, /défaut connu[^.]*\. Sinon, dis/);
+  assert.match(texte.slice(texte.indexOf('Cas d\'essai possible')), /ne cite pas/, 'l’exemple suit la même règle');
+});
+
+test('ce que l’utilisateur valide est recopié en entier, pas résumé', () => {
+  const brouillon = partie(doc('SKILL.md'), 'Configurer le projet').split('\n').find((l) => l.startsWith('5. **Brouillon.**'));
+  assert.match(brouillon, /texte ajouté à `AGENTS\.md`[^.]*en entier[^.]*bloc/);
+  const agent = partie(doc('references/agents.md'), '7. Montrer et appliquer').split('\n').find((l) => l.startsWith('- l\'agent :'));
+  assert.match(agent, /instructions[^.]*en entier[^.]*bloc/);
+  for (const l of [brouillon, agent]) assert.match(l, /sans (le |les )?résumer/);
+});
+
+test('KIT s’écrit avec son chemin complet, sans variable shell', () => {
+  const ligne = doc('SKILL.md').split('\n').find((l) => l.includes('`KIT` désigne'));
+  assert.match(ligne, /chemin complet[^.]*chaque commande[^.]*sans variable/);
+});
+
 test('un « oui » pour un agent suppose d’avoir montré les autres changements', () => {
   const texte = partie(doc('references/agents.md'), '7. Montrer et appliquer');
   const avant = texte.slice(0, texte.indexOf('`KIT appliquer'));

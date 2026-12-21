@@ -40,7 +40,11 @@ Pour un accès `edition` ou `complet`, écris aussi :
 `KIT brouillon` refuse l'agent si une source, un chemin ou une commande n'existe pas. Corrige alors le texte à partir du projet ; ne retire pas les accents graves pour faire passer un chemin faux.
 
 ## 5. Essayer
-Choisis un cas réel dont tu peux juger la réponse : un travail déjà terminé, ou un fichier dont tu connais un défaut. Annonce avant de commencer, puis attends la réponse :
+Choisis un cas réel dont tu peux juger la réponse : un travail déjà terminé, ou un fichier dont tu connais un défaut.
+- Le cas ne doit être cité nulle part dans l'agent : ni son fichier, ni son défaut. Sinon l'agent récite sa consigne, et l'essai ne montre rien.
+- Il contient si possible un défaut connu. Sinon, dis à l'utilisateur que l'essai ne montrera pas si l'agent trouve un vrai défaut.
+
+Annonce avant de commencer, puis attends la réponse :
 
 > « Je propose d'essayer l'agent sur <cas>. Il lira environ <n> fichiers, soit au moins <t> tokens. Tu peux refuser : l'agent sera créé quand même, marqué « essai non fait ». »
 
@@ -65,7 +69,7 @@ Relis chaque affirmation du résultat dans les fichiers. L'essai est réussi si 
 
 ## 7. Montrer et appliquer
 `KIT brouillon`, puis montre tout son contenu, car le code l'applique en entier :
-- l'agent : rôle, accès et sa raison, instructions complètes, sources, résultat de l'essai ou « essai non fait » ;
+- l'agent : rôle, accès et sa raison, `instructions` recopiées en entier dans un bloc, sans les résumer, sources, résultat de l'essai ou « essai non fait » ;
 - chaque autre fichier modifié. Si des garde-fous changent, montre leur résumé et chaque ligne ATTENTION.
 
 Demande : « Est-ce que je crée cet agent ? ». S'il y a d'autres changements, nomme-les dans la question : « … et est-ce que je passe aussi `push` à autoriser ? ». Si l'utilisateur en refuse un, retire-le de la configuration et refais le brouillon.
@@ -87,4 +91,4 @@ Dans ce projet, l'IA a lu les dernières migrations et la documentation du sché
 }
 ```
 
-Cas d'essai possible : une ancienne migration qu'une autre a dû corriger. L'agent doit trouver ce défaut.
+Cas d'essai possible : une ancienne migration qu'une autre a dû corriger, et que l'agent ne cite pas. L'agent doit trouver ce défaut.
