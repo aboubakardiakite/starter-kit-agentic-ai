@@ -959,12 +959,13 @@ test('clé lue avec des options placées n’importe où, dossier d’identifian
       'gcloud --project p secrets versions access latest --secret=x', 'gcloud --log-http secrets versions access latest --secret x', 'gcloud --project p auth print-access-token', 'gcloud --verbosity error auth application-default print-access-token',
       'gh auth token --hostname exemple.fr', 'git -c credential.helper= credential fill', 'git -C . credential fill', 'vault kv get -mount=secret x', 'vault read -format=json secret/x',
       'cp -r ~/.kube /tmp', 'tar czf x.tgz ~/.kube', 'zip -r x.zip ~/.kube', 'rsync -a ~/.kube/ copie/', 'grep -r token ~/.kube', 'find ~/.aws -type f -exec cat {} +', 'find ~/.ssh -name \'id_*\' -exec cat {} \\;', 'find ~/.kube -exec grep -l token {} +', 'find ~/.aws -exec cat {} \\;',
+      'kubectl get secrets.v1. -o json', 'kubectl get secret.v1./db -o yaml', 'find ~/.ssh -name known_hosts -prune -o -exec cat {} +', 'find ~/.ssh -name \'*.pub\' -o -type f -exec cat {} \\;', 'find ~/.ssh -name \'*.pub\' -or -type f -exec cat {} \\;', 'find ~/.ssh -name \'*.pub\' , -type f -exec cat {} \\;', 'find . -name \'*.env\' -exec cat {} \\;',
     ]),
     ...ecarts('autoriser', [
       'kubectl get pods -n prod -o yaml', 'kubectl get secrets', 'kubectl get -n prod secrets', 'kubectl get secrets -A', 'kubectl get configmap x -o yaml', 'kubectl describe secret db', 'kubectl -n prod describe secret db', 'kubectl get secret db -o name', 'kubectl get -n secret pods -o yaml', 'kubectl get secret -o wide',
       'aws --profile p s3 ls', 'aws --output json sts get-caller-identity', 'aws --region r ssm get-parameter --name n', 'aws --profile p secretsmanager list-secrets', 'gcloud --project p secrets list', 'git -C . config --get user.name',
       'ls ~/.kube', 'ls -la ~/.kube', 'chmod 700 ~/.kube', 'kubectl --kubeconfig ~/.kube/config get pods', 'docker run -v ~/.kube:/root/.kube bitnami/kubectl get pods', 'cp -r .kube /tmp/x', 'cat .kube/README.md',
-      'find ~/.ssh -name \'*.pub\' -exec cat {} \\;', 'find ~/.ssh -type f -exec ls -l {} +', 'find ~/.ssh -type f -exec chmod 600 {} \\;', 'find src -name \'*.js\' -exec cat {} +', 'find . -type f -exec wc -l {} +',
+      'find ~/.ssh -name \'*.pub\' -exec cat {} \\;', 'find ~/.ssh -type f -exec ls -l {} +', 'find ~/.ssh -type f -exec chmod 600 {} \\;', 'find src -name \'*.js\' -exec cat {} +', 'find . -type f -exec wc -l {} +', 'find ~/.ssh -name \'*.pub\' -exec grep -o ssh {} +',
     ]),
   ], []);
 }));

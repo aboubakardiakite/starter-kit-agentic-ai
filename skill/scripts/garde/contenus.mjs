@@ -43,12 +43,15 @@ const citations = (code) => [...code.matchAll(/['"`]([^'"`\n]+)['"`]/g)].map((m)
 const estCode = (mot) => /['"`(]/.test(mot);
 
 // Points de départ de find, présence d'un filtre autre que le type et la profondeur, et noms cherchés (-name sans négation).
+// Avec -o, -or, -prune ou « , », un nom ne limite plus ce qui est trouvé : noms est vide.
 export function lireFind(args) {
   const debut = finOptions(args, () => false);
   let fin = debut;
   while (fin < args.length && !/^[-!(]/.test(args[fin])) fin += 1;
   const explicites = args.slice(debut, fin);
-  const noms = args.filter((a, i) => /^-i?name$/.test(args[i - 1]) && !/^(!|-not)$/.test(args[i - 2]));
+  const lance = args.findIndex((a) => /^-(exec|execdir|ok|okdir)$/.test(a)); // les options du programme lancé ne comptent pas
+  const alternative = args.slice(0, lance < 0 ? args.length : lance).some((a) => /^(-o|-or|-prune|,)$/.test(a));
+  const noms = alternative ? [] : args.filter((a, i) => /^-i?name$/.test(args[i - 1]) && !/^(!|-not)$/.test(args[i - 2]));
   return { explicites, departs: explicites.length ? explicites : ['.'], noms, filtre: args.some((a) => /^-(i?name|i?path|i?wholename|i?regex|size|empty|newer\w*|[acm]time|[acm]min|perm|user|group)$/.test(a)) };
 }
 
@@ -180,7 +183,7 @@ const DONNE_UNE_CLE = [
 const GLOBALES = /^(--?(profile|region|n|namespace|context|project|account|kubeconfig|address|C|c))$/;
 // kubectl get secret : le premier type demandé, ou un type/nom, avec une sortie qui montre les données.
 const KUBE_VALEUR = parmi('-n --namespace --context --kubeconfig --cluster --user -s --server -o --output -l --selector -L --label-columns --field-selector --sort-by --template -c --chunk-size --request-timeout --token --as --as-group --as-uid --certificate-authority --client-certificate --client-key --tls-server-name --cache-dir --log-file -v --v --vmodule --username --password --profile --profile-output --subresource --raw -f --filename -k --kustomize');
-const SECRET_KUBE = /^((\S+,)?secrets?(\.v1)?(,\S+)?(\/\S*)?)$/i;
+const SECRET_KUBE = /^((\S+,)?secrets?(\.v1\.?)?(,\S+)?(\/\S*)?)$/i;
 const SORTIE_DONNEES = /^(json|yaml|jsonpath|go-template|custom-columns|template)/;
 function sortieKube(args) {
   return args.some((a, i) => {
@@ -193,7 +196,7 @@ const sansOptions = (args, prendValeur) => args.filter((a, i) => !/^-./.test(a) 
 export function donneUneCle(nom, args) {
   if (nom === 'kubectl' || nom === 'oc') {
     const mots = sansOptions(args, KUBE_VALEUR);
-    return mots[0] === 'get' && sortieKube(args) && (SECRET_KUBE.test(mots[1] ?? '') || mots.slice(1).some((m) => /^secrets?(\.v1)?\//i.test(m)));
+    return mots[0] === 'get' && sortieKube(args) && (SECRET_KUBE.test(mots[1] ?? '') || mots.slice(1).some((m) => /^secrets?(\.v1\.?)?\//i.test(m)));
   }
   const lectures = nom === 'git' ? [[lireGit(args).sous, ...lireGit(args).reste]]
     : [/^(aws|gcloud|az)$/.test(nom) ? motsNuage(args) : sansOptions(args, (a) => GLOBALES.test(a)), sansOptions(args, () => false)];
