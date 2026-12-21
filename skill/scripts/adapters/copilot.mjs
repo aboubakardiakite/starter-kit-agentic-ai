@@ -13,6 +13,6 @@ export default {
     activer: 'ouvrir une nouvelle session dans le projet et approuver le dossier',
     // cwd est relatif à la racine du dépôt.
     fusionner: () => ({ version: 1, hooks: { preToolUse: [{ type: 'command', bash: COMMANDE, powershell: COMMANDE, cwd: '.', timeoutSec: 10 }] } }),
-    avertir: ({ depot }) => (depot ? ['Copilot lit .github/hooks à la racine du dépôt, pas dans ce sous-dossier : il ne sera pas protégé, sauf si le kit est installé à la racine du dépôt.'] : []),
+    avertir: ({ depot }) => (depot ? [{ texte: 'Copilot lit .github/hooks à la racine du dépôt, pas dans ce sous-dossier : il ne sera pas protégé, sauf si le kit est installé à la racine du dépôt.', coupe: true }] : []),
   },
 };

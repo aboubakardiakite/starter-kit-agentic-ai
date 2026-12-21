@@ -4,8 +4,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanner } from './scan.mjs';
-import adapters from './adapters/index.mjs';
-import { dansDepot, GARDE } from './adapters/hooks.mjs';
+import adapters, { estGarde } from './adapters/index.mjs';
+import { dansDepot, DOSSIER_GARDE, GARDE, POLITIQUE, estControle } from './adapters/hooks.mjs';
 import { FAMILLES } from './garde/regles.mjs';
 import { Erreur } from './erreur.mjs';
 import { cible, ecrire, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
@@ -16,8 +16,6 @@ const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/confi
 const FIN = '<!-- agentkit:fin -->';
 const ACCES = ['lecture', 'edition', 'complet'];
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
-const DOSSIER_GARDE = path.posix.dirname(GARDE);
-const POLITIQUE = '.agentkit/politique.json';
 const MANIFESTE = '.agentkit/manifeste.json';
 
 function verifierOutils(outils) {
@@ -109,7 +107,7 @@ function planifierGardeFous(racine, config, manifeste, ajouter) {
     ajouter(POLITIQUE, joli(politique), true);
   }
   const depot = dansDepot(racine);
-  const regles = {}; const avertissements = [];
+  const regles = {}; const avertissements = []; const limites = {};
   for (const [ia, { hooks }] of Object.entries(adapters)) {
     const actif = actifs && config.outils.includes(ia);
     const posees = manifeste.regles?.[ia] ?? (ia === 'claude' ? { deny: manifeste.interdits ?? [] } : {}); // interdits : ancien manifeste
@@ -121,13 +119,13 @@ function planifierGardeFous(racine, config, manifeste, ajouter) {
     const apres = hooks.fusionner(existant, contexte);
     if (hooks.entier || JSON.stringify(existant ?? {}) !== JSON.stringify(apres)) ajouter(hooks.chemin, joli(apres), hooks.entier);
     if (hooks.posees) regles[ia] = hooks.posees(existant, contexte);
-    if (actif) avertissements.push(...hooks.avertir({ existant, politique, depot }));
+    if (actif) {
+      limites[ia] = hooks.avertir({ existant, politique, depot, racine });
+      avertissements.push(...limites[ia].map((a) => a.texte));
+    }
   }
-  return { politique, actifs, regles, avertissements };
+  return { politique, actifs, regles, avertissements, limites };
 }
-
-// Directement dans le dossier du contrôle : un manifeste trafiqué (« garde/../../src/app.js ») ne doit rien faire supprimer d'autre.
-const estControle = (rel) => rel.startsWith(`${DOSSIER_GARDE}/`) && /^[\w-]+\.mjs$/.test(rel.slice(DOSSIER_GARDE.length + 1));
 
 // Un fichier propre au kit et devenu inutile est supprimé : laissé en place, un hook continuerait d'agir.
 const retirable = (rel) => rel === POLITIQUE || estControle(rel) || Object.values(adapters).some((a) => a.hooks.entier && a.hooks.chemin === rel);
@@ -258,8 +256,6 @@ function afficherDiff(racine, p) {
   console.log(r.error || !r.stdout ? p.apres : r.stdout);
 }
 
-const estGarde = (rel) => estControle(rel) || rel === POLITIQUE || Object.values(adapters).some((a) => a.hooks.chemin === rel);
-
 function afficherBrouillon(racine, r) {
   if (r.attente.length) console.log(`Pas encore validé, donc exclu :\n${r.attente.map((a) => `- ${a}`).join('\n')}\n`);
   const ch = r.plan.filter((p) => p.etat !== 'identique');
@@ -332,12 +328,12 @@ async function principal(argv) {
       break;
     }
     case 'verifier': {
-      const { erreurs, alertes, preuves } = await verifier(racine);
+      const { erreurs, alertes, preuves, controleInstalle } = await verifier(racine);
       erreurs.forEach((e) => console.log(`ERREUR ${e}`));
       alertes.forEach((a) => console.log(`ALERTE ${a}`));
       preuves.forEach((p) => console.log(`PREUVE ${p}`));
       if (!erreurs.length) console.log('Tout est à jour.');
-      if (!erreurs.length && preuves.length) {
+      if (!erreurs.length && controleInstalle) {
         console.log('Contrôle vérifié. Reste à confirmer que ton IA l\'a chargé :');
         for (const o of chargerConfig(racine).outils) console.log(`- ${adapters[o].nom} : ${adapters[o].hooks.activer}`);
       }

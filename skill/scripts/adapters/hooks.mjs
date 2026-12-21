@@ -4,6 +4,10 @@ import path from 'node:path';
 import { Erreur } from '../erreur.mjs';
 
 export const GARDE = '.agentkit/garde/garde.mjs';
+export const DOSSIER_GARDE = path.posix.dirname(GARDE);
+export const POLITIQUE = '.agentkit/politique.json';
+// Directement dans le dossier du contrôle : un manifeste trafiqué (« garde/../../src/app.js ») ne doit rien faire supprimer d'autre.
+export const estControle = (rel) => rel.startsWith(`${DOSSIER_GARDE}/`) && /^[\w-]+\.mjs$/.test(rel.slice(DOSSIER_GARDE.length + 1));
 
 const estObjet = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 

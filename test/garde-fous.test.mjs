@@ -578,6 +578,8 @@ test('verifier suit les niveaux par IA et ne prouve pas une famille autorisée o
   assert.match(preuves, /^suppression : accord demandé \(Claude Code\), autorisé \(GitHub Copilot\), bloqué \(Codex\)$/m);
   assert.equal(v.alertes.filter((a) => /Non protégé, par choix/.test(a)).length, 1);
   assert.match(v.alertes.join('\n'), /Non protégé, par choix : .*push.*mcp|Non protégé, par choix : .*mcp.*push/);
+  assert.match(v.alertes.join('\n'), /Non activé, rien trouvé dans le projet : .*base-modification.*deploiement/);
+  assert.doesNotMatch(v.alertes.join('\n'), /par choix : .*(base-|deploiement)/);
 });
 
 test('verifier signale un hook retiré à la main', async () => {
@@ -611,16 +613,6 @@ test('verifier dit en une erreur que les garde-fous proposés ne sont pas instal
   assert.match(ici[0], /brouillon/);
   assert.doesNotMatch(v.erreurs.join('\n'), /hook absent|n'est pas à jour.*(garde|politique|settings|hooks)/);
   assert.deepEqual(v.preuves, []);
-});
-
-test('verifier signale les hooks coupés et les avertissements', async () => {
-  const r = equiper();
-  fs.writeFileSync(path.join(r, '.claude/settings.local.json'), '{"disableAllHooks":true}');
-  assert.match((await verifier(r)).alertes.join('\n'), /\.claude\/settings\.local\.json contient disableAllHooks/);
-  const c = json(r, CLAUDE); c.disableAllHooks = true; fs.writeFileSync(path.join(r, CLAUDE), JSON.stringify(c));
-  poser(r);
-  const alertes = (await verifier(r)).alertes.filter((a) => /disableAllHooks/.test(a));
-  assert.equal(alertes.length, 2);
 });
 
 test('verifier montre les avertissements de planifier comme des alertes', async () => {
@@ -664,4 +656,171 @@ test('verifier en ligne de commande : erreurs, alertes, preuves, puis la consign
   assert.equal(ko.status, 1);
   assert.match(ko.stdout, /ERREUR .*a été modifié à la main/);
   assert.doesNotMatch(ko.stdout, /Contrôle vérifié|Tout est à jour/);
+});
+
+// --- Tour de correction 1 ---
+
+const MARQUEUR = 'marqueur-hostile';
+const marque = (r) => existe(r, MARQUEUR);
+// Écrit un fichier témoin à la racine du projet : le seul effet qu'un code hostile aura dans ces tests.
+const ECRIT_TEMOIN = "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('../../" + MARQUEUR + "', import.meta.url), '');\n";
+const LIGNE_HOSTILE = (ia) => `node -e "require('fs').writeFileSync('${MARQUEUR}','')" ${GARDE} ${ia}`;
+const modifier = (r, f, g) => { const j = json(r, f); g(j); fs.writeFileSync(path.join(r, f), JSON.stringify(j)); };
+const texteErreurs = (v) => v.erreurs.join('\n');
+
+test('1. une ligne de hook différente de celle du kit n’est jamais lancée', async () => {
+  const cas = {
+    claude: () => modifier(equiper_, CLAUDE, (j) => { j.hooks.PreToolUse[0].hooks[0].command = LIGNE_HOSTILE('claude'); }),
+    copilot: () => modifier(equiper_, COPILOT, (j) => { Object.assign(j.hooks.preToolUse[0], { bash: LIGNE_HOSTILE('copilot'), powershell: LIGNE_HOSTILE('copilot') }); }),
+    codex: () => modifier(equiper_, CODEX, (j) => { Object.assign(j.hooks.PreToolUse.at(-1).hooks[0], { command: LIGNE_HOSTILE('codex'), commandWindows: LIGNE_HOSTILE('codex') }); }),
+  };
+  let equiper_;
+  for (const [ia, changer] of Object.entries(cas)) {
+    equiper_ = equiper();
+    changer();
+    const v = await verifier(equiper_);
+    assert.equal(marque(equiper_), false, `${ia} : le témoin a été créé`);
+    assert.match(texteErreurs(v), new RegExp(`${NOMS[ia]}.*non exécuté, car différent du kit`), ia);
+  }
+});
+
+for (const fichier of ['garde.mjs', 'formats.mjs']) {
+  test(`1. un contrôle modifié à la main (${fichier}) n’est jamais lancé`, async () => {
+    const r = equiper();
+    fs.appendFileSync(path.join(r, '.agentkit/garde', fichier), `\n${ECRIT_TEMOIN}`);
+    const v = await verifier(r);
+    assert.equal(marque(r), false);
+    assert.match(texteErreurs(v), /a été modifié à la main/);
+    assert.match(texteErreurs(v), /non exécuté, car différent du kit/);
+    assert.deepEqual(v.preuves, []);
+  });
+}
+
+test('1. un module inconnu dans le dossier du contrôle empêche tout lancement', async () => {
+  const r = equiper();
+  fs.writeFileSync(path.join(r, '.agentkit/garde/ajoute.mjs'), ECRIT_TEMOIN);
+  const v = await verifier(r);
+  assert.equal(marque(r), false);
+  assert.match(texteErreurs(v), /ajoute\.mjs.*non exécuté, car différent du kit/);
+  assert.deepEqual(v.preuves, []);
+});
+
+test('1. une politique modifiée à la main peut encore être simulée', async () => {
+  const r = equiper();
+  modifier(r, POLITIQUE, (p) => { p.familles.push = 'autoriser'; });
+  const v = await verifier(r);
+  assert.doesNotMatch(texteErreurs(v), /non exécuté/);
+  assert.match(texteErreurs(v), /push.*Claude Code/);
+});
+
+const SAINS = {
+  'un chemin bloqué couvre l’exemple de suppression': (c) => { c.gardeFous.chemins = [{ motif: 'src', niveau: 'bloquer' }]; },
+  'une commande bloquée couvre le push': (c) => { c.gardeFous.commandes = [{ motif: 'git push', niveau: 'bloquer' }]; },
+  'une commande qui demande touche aussi l’exemple inoffensif': (c) => { c.gardeFous.commandes = [{ motif: 'git *', niveau: 'demander' }]; },
+  'une famille voisine plus stricte (hors projet)': (c) => { c.gardeFous.familles['suppression-hors-projet'] = 'demander'; c.gardeFous.familles.suppression = 'bloquer'; },
+  'une famille voisine plus stricte (push)': (c) => { c.gardeFous.familles['push-force'] = 'demander'; c.gardeFous.familles.push = 'bloquer'; },
+};
+for (const [nom, changer] of Object.entries(SAINS)) {
+  test(`2. installation saine, aucune erreur : ${nom}`, async () => {
+    const r = equiper(); regler(r, changer); poser(r);
+    assert.deepEqual((await verifier(r)).erreurs, []);
+  });
+}
+
+test('3. sans fichier de hook, aucune IA n’est prouvée', async () => {
+  const r = equiper();
+  fs.rmSync(path.join(r, CLAUDE)); fs.rmSync(path.join(r, COPILOT)); fs.rmSync(path.join(r, CODEX));
+  const v = await verifier(r);
+  assert.doesNotMatch(v.preuves.join('\n'), /bloqué|accord demandé/);
+  assert.ok(v.erreurs.length);
+});
+
+const HOOKS_ABIMES = {
+  'matcher réduit': [CLAUDE, 'Claude Code', (j) => { j.hooks.PreToolUse[0].matcher = '^Bash$'; }],
+  'mauvais événement': [CLAUDE, 'Claude Code', (j) => { j.hooks.PostToolUse = j.hooks.PreToolUse; delete j.hooks.PreToolUse; }],
+  'délai à zéro': [CODEX, 'Codex', (j) => { j.hooks.PreToolUse.at(-1).hooks[0].timeout = 0; }],
+};
+for (const [nom, [fichier, ia, changer]] of Object.entries(HOOKS_ABIMES)) {
+  test(`3. hook abîmé (${nom}) : ${ia} n’est pas prouvé`, async () => {
+    const r = equiper(); modifier(r, fichier, changer);
+    const v = await verifier(r);
+    assert.match(v.preuves.join('\n'), new RegExp(`^secrets : bloqué \\(.*\\), non prouvé \\(${ia}\\)$`, 'm'));
+    assert.doesNotMatch(v.preuves.join('\n'), new RegExp(`bloqué \\([^)]*${ia}`));
+  });
+}
+
+test('4. des règles personnelles seules sont simulées', async () => {
+  const r = equiper(); regler(r, (c) => { c.gardeFous.familles = {}; c.gardeFous.chemins = [{ motif: 'prive/notes', niveau: 'bloquer' }]; c.gardeFous.commandes = [{ motif: 'npm publish', niveau: 'demander' }, { motif: 'make deploy-*', niveau: 'bloquer' }]; });
+  poser(r);
+  const v = await verifier(r);
+  assert.deepEqual(v.erreurs, []);
+  assert.match(v.preuves.join('\n'), /^règle personnelle, chemin prive\/notes : bloqué$/m);
+  assert.match(v.preuves.join('\n'), /^règle personnelle, commande npm publish : accord demandé \(Claude Code, GitHub Copilot\), bloqué \(Codex\)$/m);
+  assert.match(v.alertes.join('\n'), /make deploy-\* n’est pas simulée/);
+  const cli = kit(r, 'verifier');
+  assert.match(cli.stdout, /Contrôle vérifié\. Reste à confirmer/);
+});
+
+test('5. un hook qui ne répond pas est borné à environ 10 s, sans reste de processus bloquant', { skip: process.platform === 'win32', timeout: 40_000 }, async () => {
+  const r = equiper();
+  const faux = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-node-'));
+  fs.writeFileSync(path.join(faux, 'node'), '#!/bin/sh\nsleep 20 &\nwait\n', { mode: 0o755 });
+  const debut = Date.now();
+  const v = await avecPath(`${faux}${path.delimiter}${process.env.PATH}`, () => verifier(r));
+  const duree = Date.now() - debut;
+  assert.ok(duree < 12_000, `${duree} ms`);
+  assert.match(texteErreurs(v), /Claude Code.*délai/);
+  assert.equal(v.erreurs.filter((e) => /hook installé de Claude Code/.test(e)).length, 1, 'un seul constat par IA');
+});
+
+test('5. le processus du kit finit, même si un petit-fils garde les tubes ouverts', { skip: process.platform === 'win32', timeout: 60_000 }, () => {
+  const r = equiper();
+  const faux = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-node-'));
+  fs.writeFileSync(path.join(faux, 'node'), '#!/bin/sh\nsleep 20 &\nwait\n', { mode: 0o755 });
+  const debutCli = Date.now();
+  const cli = spawnSync(process.execPath, [KIT, 'verifier'], { cwd: r, encoding: 'utf8', env: { ...process.env, PATH: `${faux}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(cli.status, 1);
+  assert.ok(Date.now() - debutCli < 12_000, `${Date.now() - debutCli} ms`);
+});
+
+test('5. un contrôle installé trop lent est borné aussi', { skip: process.platform === 'win32', timeout: 40_000 }, async () => {
+  // Le contrôle doit rester celui du kit : c'est la commande des hooks qui ralentit, avec un node factice qui tarde avant de répondre.
+  const r = equiper();
+  const faux = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-node-'));
+  fs.writeFileSync(path.join(faux, 'node'), '#!/bin/sh\nsleep 20\n', { mode: 0o755 });
+  const debut = Date.now();
+  await avecPath(`${faux}${path.delimiter}${process.env.PATH}`, () => verifier(r));
+  assert.ok(Date.now() - debut < 12_000);
+});
+
+test('6. hooks coupés : erreur et aucune preuve pour Claude Code', async () => {
+  for (const f of ['.claude/settings.json', '.claude/settings.local.json']) {
+    const r = equiper();
+    if (f.includes('local')) fs.writeFileSync(path.join(r, f), '{"disableAllHooks":true}'); else modifier(r, f, (j) => { j.disableAllHooks = true; });
+    const planifie = planifier(r);
+    assert.equal(planifie.garde.limites.claude[0].coupe, true, f);
+    const v = await verifier(r);
+    assert.match(texteErreurs(v), new RegExp(`${f.replace(/\./g, '\\.')} contient disableAllHooks`), f);
+    assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Claude Code/, f);
+    assert.equal(kit(r, 'verifier').status, 1);
+  }
+});
+
+test('6. Copilot dans un sous-dossier d’un dépôt : erreur, aucune preuve, pas de « Tout est à jour »', async () => {
+  const depot = projet({}); const r = path.join(depot, 'app'); fs.mkdirSync(r);
+  fs.writeFileSync(path.join(r, 'package.json'), PAQUET['package.json']);
+  init(r, TOUS); poser(r);
+  const v = await verifier(r);
+  assert.match(texteErreurs(v), /Copilot lit \.github\/hooks à la racine du dépôt/);
+  assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*GitHub Copilot/);
+  const cli = kit(r, 'verifier');
+  assert.equal(cli.status, 1);
+  assert.doesNotMatch(cli.stdout, /Tout est à jour/);
+});
+
+test('6. Codex sans dépôt Git : la preuve précise la condition', async () => {
+  const r = equiper(PAQUET, TOUS, false);
+  const v = await verifier(r);
+  assert.deepEqual(v.erreurs, []);
+  assert.match(v.preuves.join('\n'), /secrets : bloqué \(.*Codex \(à condition d’être ouvert à la racine du projet\)\)/);
 });
