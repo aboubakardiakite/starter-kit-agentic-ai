@@ -18,17 +18,24 @@ const CHEMIN_SECRET = /(^|\/)(\.aws\/credentials|\.config\/gcloud(\/.*)?|AppData
 
 // Identifiants personnels, hors de tout projet. « .npmrc » n'en est un que dans un dossier personnel : celui d'un projet est un réglage ordinaire.
 const PERSONNEL = /(^|\/)(\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.kube\/config|\.docker\/config\.json|\.config\/gh\/hosts\.yml)$/i;
-const NPMRC_PERSONNEL = /^([a-z]:)?\/(root|(home|users)\/[^/]+)\/\.npmrc$/i;
+const MAISON = /^([a-z]:)?\/(root|(home|users)\/[^/]+)$/i;
 
 const barres = (c) => { const b = c.replace(/\\/g, '/'); let fin = b.length; while (fin > 1 && b[fin - 1] === '/') fin -= 1; return b.slice(0, fin); };
 
-const personnel = (c) => PERSONNEL.test(c) || (/\/\.npmrc$/i.test(c) && (NPMRC_PERSONNEL.test(c) || c.slice(0, -'/.npmrc'.length) === barres(os.homedir())));
+const estMaison = (dossier) => MAISON.test(dossier) || dossier === barres(os.homedir());
+const personnel = (c) => PERSONNEL.test(c) || (/\/\.npmrc$/i.test(c) && estMaison(c.slice(0, -'/.npmrc'.length)));
 // Le même, pour un mot tel qu'il est écrit : ~/.npmrc, $HOME/.kube/config.
 export const citePersonnel = (mot) => personnel(barres(resoudre(mot, null) ?? mot));
 
 export function nomSecret(chemin) {
   const c = barres(chemin); const nom = c.slice(c.lastIndexOf('/') + 1);
   return (NOM_SECRET.test(nom) && !NOM_MODELE.test(nom)) || CHEMIN_SECRET.test(c) || personnel(c);
+}
+
+// Dossier qui contient des clés, à ne pas lire ni copier en entier. « .aws » d'un projet ne porte souvent que des définitions de tâches.
+export function dossierSecret(chemin) {
+  const [, parent, nom] = /^(.*)\/\.(aws|ssh)(?:\/\*+)?$/i.exec(barres(chemin)) ?? [];
+  return nom !== undefined && (nom.toLowerCase() === 'ssh' || estMaison(parent));
 }
 
 export const nomModele = (chemin) => NOM_MODELE.test(barres(chemin).split('/').at(-1));

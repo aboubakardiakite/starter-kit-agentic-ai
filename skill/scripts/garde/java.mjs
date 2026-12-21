@@ -63,8 +63,9 @@ export const livreJava = (outil, demandes, args) => Object.hasOwn(LIVRE, outil) 
 // --- Variables ---
 
 // Affectations d'une commande, sous la forme X=valeur : A=1 seul ou devant un programme, export, declare, set de cmd, $env: de PowerShell.
-export function definitions(appels, { affectations, valeurs }) {
-  const trouvees = [...affectations, ...valeurs.map((v) => `${v.nom}=${v.texte}`)];
+const DANS_MAISON = /^\w+=\$(HOME|\{HOME\})(\/[\w.\/-]*)?$/; // D=$HOME/.m2 : la seule valeur variable que l'on connaît
+export function definitions(appels, { affectations, autres, valeurs }) {
+  const trouvees = [...affectations, ...valeurs.map((v) => `${v.nom}=${v.texte}`), ...autres.filter((t) => DANS_MAISON.test(t) && !affectations.includes(t))];
   for (const { mots } of appels) {
     if (/^(export|declare|typeset|readonly|local|set)$/i.test(mots[0])) for (const m of mots) { if (/^\w+=/.test(m)) trouvees.push(m); }
     else if (/^\$env:/i.test(mots[0])) trouvees.push(mots.slice(0, 3).join('').slice('$env:'.length));
@@ -83,7 +84,7 @@ const VALEURS_MAX = 10;
 export function creerValeurs(texte, liste, transmis, dehors) {
   let mentions = null; const connues = new Map(); const parDefaut = new Set(); const reponses = new Map();
   const compter = (nom, n) => mentions.set(nom, (mentions.get(nom) ?? 0) + n);
-  const noter = (nom, valeur) => connues.set(nom, [...(connues.get(nom) ?? []).slice(0, VALEURS_MAX), valeur]);
+  const noter = (nom, valeur) => connues.set(nom, [...(connues.get(nom) ?? []).slice(0, VALEURS_MAX), valeur.replace(/^\$(HOME\b|\{HOME\})/, '~')]);
   const chercher = (nom) => {
     if (!mentions) {
       mentions = new Map();

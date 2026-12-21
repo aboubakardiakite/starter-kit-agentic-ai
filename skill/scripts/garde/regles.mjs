@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
-import { developper, dossierRegenerable, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
+import { developper, dossierRegenerable, dossierSecret, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { creerValeurs, definitions, effetsProprietes, motsMavenArgs, nomsTransmis, outilJava, remplacerObjectifs } from './java.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
@@ -54,6 +54,7 @@ const CARACTERES_MAX = 600_000; // scripts shell lus
 const LECTURES_MAX = 1000; // dossiers lus pour développer les motifs
 const COMPARAISONS_MAX = 200_000_000; // coût des comparaisons aux règles personnelles
 const DEPLACEMENTS_MAX = 500; // cd suivis
+const MOT_MAX = 4096; // trop long pour un chemin
 
 // Commande douteuse : un de ces mots suffit pour demander, si la famille est active.
 const MOTS_SENSIBLES = [
@@ -164,9 +165,12 @@ class Juge {
   // Secrets, chemins de la politique et fichiers protégés, pour un mot vu depuis chaque dossier possible.
   // creation : copie d'un modèle, admise si le fichier de secrets n'existe pas encore.
   // filtre : seulement les fichiers du dossier mot que ce filtre de recherche désigne.
-  examiner(mot, { ecrit = false, supprime = false, creation = false, filtre = null }, ctx) {
+  // contenu : le programme lit lui-même ce mot, un dossier de clés compte donc aussi.
+  examiner(mot, { ecrit = false, supprime = false, creation = false, filtre = null, contenu = false }, ctx) {
+    const [, nom, suite] = (!ctx.litteral && /^\$\{?(\w+)\}?(.*)$/s.exec(mot)) || [];
+    if (nom) for (const v of ctx.valeurs?.(nom) ?? []) if (v && v.length <= MOT_MAX) this.examiner(`${v}${suite}`, { ecrit, supprime, creation, filtre, contenu }, { ...ctx, valeurs: null });
     this.depuisChaque(ctx, (dossier) => {
-      const cle = [dossier, ecrit, supprime, creation, ctx.distant, this.secondaire, this.lanceur, filtre, mot].join('\0');
+      const cle = [dossier, ecrit, supprime, creation, contenu, ctx.distant, this.secondaire, this.lanceur, filtre, mot].join('\0');
       if (this.fichiers.has(cle)) return;
       this.fichiers.add(cle);
       if (this.fichiers.size > FICHIERS_MAX) { this.depasser('Commande qui cite trop de fichiers'); return; }
@@ -174,6 +178,7 @@ class Juge {
       if (!ctx.litteral && motifSecret(mot)) secret();
       const abs = resoudre(mot, dossier, ctx.litteral);
       if (abs === null) { if (nomSecret(mot)) secret(); return; }
+      if (contenu && dossierSecret(abs)) secret();
       let cibles = [abs];
       if (filtre) cibles = [path.join(abs, filtre), ...developper(filtre, this.budget, abs)];
       else if (!ctx.litteral && estMotif(mot) && !ctx.distant) cibles = [abs, ...developper(abs, this.budget)];
@@ -298,7 +303,7 @@ class Juge {
     this.jugerEnvironnement(appel, nom, args, ctx);
     this.jugerSuppressions(nom, args, ctx);
     const supprime = SUPPRIME(nom); const copie = creeDepuisModele(nom, args);
-    for (const f of fichiersCites(nom, args, appel.entree)) this.examiner(f, { supprime, creation: f === copie }, ctx);
+    for (const f of fichiersCites(nom, args, appel.entree)) this.examiner(f, { supprime, creation: f === copie, contenu: nom !== 'find' }, ctx);
     for (const f of fichiersModifies(nom, args, appel.entree)) {
       this.examiner(f, { ecrit: true, supprime: supprime || deplaceSesSources(nom), creation: f === copie }, ctx);
       if (ecritFichier(nom)) this.noterEcrit(f, ctx);
@@ -432,7 +437,7 @@ export function decider(action, politique, racine, ia) {
   } else if (['lire', 'ecrire', 'supprimer'].includes(action.type) && typeof action.chemin === 'string') {
     const supprime = action.type === 'supprimer';
     if (supprime) juge.supprimer(action.chemin, ctx);
-    juge.examiner(action.chemin, { ecrit: action.type === 'ecrire', supprime }, ctx);
+    juge.examiner(action.chemin, { ecrit: action.type === 'ecrire', supprime, contenu: action.type === 'lire' }, ctx);
     if (action.filtre) juge.examinerFiltre(action.chemin, action.filtre, ctx);
   } else throw new Error(`Action inconnue : ${action.type}`);
   return juge.verdict;
