@@ -32,6 +32,35 @@ test('les liens symboliques de dossier ne sont pas suivis', { skip: process.plat
   assert.deepEqual(scanner(r).secrets, ['reel/.env']);
 });
 
+test('un .env en lien symbolique est trouvé, même cassé, sauf vers un dossier', { skip: process.platform === 'win32' }, () => {
+  const r = projet({ ...NODE, 'ailleurs/valeurs': 'X=1' });
+  fs.mkdirSync(path.join(r, 'a')); fs.mkdirSync(path.join(r, 'b')); fs.mkdirSync(path.join(r, 'c'));
+  fs.symlinkSync(path.join(r, 'ailleurs/valeurs'), path.join(r, '.env'));
+  fs.symlinkSync(path.join(r, 'ailleurs/valeurs'), path.join(r, '.env.example'));
+  fs.symlinkSync(path.join(r, 'absent'), path.join(r, 'a/.env'));
+  fs.symlinkSync(path.join(r, 'c'), path.join(r, 'b/.env'));
+  assert.deepEqual(scanner(r).secrets, ['.env', 'a/.env']);
+});
+
+test('deploy compte seulement dans les scripts de package.json', () => {
+  const indices = (texte) => scanner(projet({ 'package.json': texte })).indices.deploiement;
+  assert.deepEqual(indices('{"dependencies":{"deploy":"1"},"config":{"deploy":"x"}}'), []);
+  assert.deepEqual(indices('{"scripts":{"deploy":"x"}}'), ['package.json']);
+  assert.deepEqual(indices('{"deploy": illisible'), []);
+  assert.deepEqual(indices('null'), []);
+});
+
+test('un dossier illisible, racine comprise, est nommé dans init et verifier', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const r = projet({ ...NODE, 'prive/x': '' }); init(r, ['claude']);
+  fs.chmodSync(path.join(r, 'prive'), 0);
+  try {
+    assert.match(init(r).infos.join('\n'), /Dossier illisible, non analysé : prive$/m);
+    assert.match(verifier(r).alertes.join('\n'), /Dossier illisible, non analysé : prive$/m);
+  } finally { fs.chmodSync(path.join(r, 'prive'), 0o755); }
+  fs.chmodSync(r, 0o300);
+  try { assert.match(init(r).infos.join('\n'), /Dossier illisible, non analysé : \.$/m); } finally { fs.chmodSync(r, 0o755); }
+});
+
 test('indices de base de données et de déploiement', () => {
   const r = projet({ 'package.json': '{"scripts":{"deploy":"x"}}', 'prisma/schema.prisma': '', 'prisma/migrations/1/m.sql': '', 'docker-compose.yml': '', 'api/compose.dev.yaml': '', 'firebase.json': '{}', 'infra/main.tf': '', 'k8s/app.yml': '' });
   const { indices } = scanner(r);
@@ -42,6 +71,8 @@ test('indices de base de données et de déploiement', () => {
 test('un secret apparu après init est signalé, sauf s\'il est ignoré', () => {
   const r = projet(NODE); init(r, ['claude']);
   fs.writeFileSync(path.join(r, '.env'), 'X=1');
+  assert.doesNotMatch(init(r).infos.join(), /Secret non protégé/, 'couvert par la famille secrets');
+  regler(r, (c) => { c.gardeFous.familles = {}; });
   assert.match(init(r).infos.join(), /Secret non protégé : \.env/);
   assert.match(verifier(r).alertes.join(), /Secret non protégé : \.env/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r, '.agentkit/config.json'))).gardeFous.chemins, []);
@@ -50,10 +81,11 @@ test('un secret apparu après init est signalé, sauf s\'il est ignoré', () => 
   assert.doesNotMatch(verifier(r).alertes.join(), /Secret non protégé/);
 });
 
-test('init bloque les secrets trouvés à la première création', () => {
+test('init protège les secrets trouvés par la famille secrets, sans doublon', () => {
   const r = projet({ ...NODE, '.env': 'X=1', 'api/.env.local': 'X=1' });
   const { config, infos } = init(r, ['claude']);
-  assert.deepEqual(config.gardeFous.chemins, [{ motif: '.env', niveau: 'bloquer' }, { motif: 'api/.env.local', niveau: 'bloquer' }]);
+  assert.deepEqual(config.gardeFous.chemins, []);
+  assert.equal(config.gardeFous.familles.secrets, 'bloquer');
   assert.doesNotMatch(infos.join(), /Secret non protégé/);
   assert.equal(config.interdits, undefined);
 });

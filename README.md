@@ -24,18 +24,20 @@ L'IA demande quelles IA tu utilises, scanne le projet, te pose quelques question
 
 ## Ce qui est généré
 
-| | Instructions | Agents |
-|---|---|---|
-| Claude Code | `AGENTS.md` (et `CLAUDE.md` s'il existe) | `.claude/agents/*.md` |
-| Copilot | `AGENTS.md` | `.github/agents/*.agent.md` |
-| Codex | `AGENTS.md` | `.codex/agents/*.toml` |
+| | Instructions | Agents | Garde-fous |
+|---|---|---|---|
+| Claude Code | `AGENTS.md` (et `CLAUDE.md` s'il existe) | `.claude/agents/*.md` | `.claude/settings.json` |
+| Copilot | `AGENTS.md` | `.github/agents/*.agent.md` | `.github/hooks/agentkit.json` |
+| Codex | `AGENTS.md` | `.codex/agents/*.toml` | `.codex/hooks.json` |
 
 Tes choix sont dans `.agentkit/`, à versionner. Ton texte hors des repères `agentkit` est conservé.
 
 ## Limites
 
 - La validation repose sur l'IA, qui doit te demander avant `appliquer`. Garde les demandes d'autorisation de commandes actives.
-- Les chemins à bloquer (`gardeFous.chemins`) sont bloqués dans les réglages de Claude Code. Pour Copilot et Codex, ce sont des consignes. Aucun des deux ne remplace une bonne gestion des secrets.
+- Les garde-fous sont des hooks qui lancent Node 20 ou plus : toutes les personnes du projet en ont besoin. Ils ne protègent rien tant que le dossier n'est pas approuvé dans Claude Code et Copilot, et le projet puis le hook (`/hooks`) dans Codex.
+- Codex ne sait pas demander : ce qui demande un accord y est bloqué.
+- Les garde-fous évitent les erreurs, pas un contournement volontaire. Ils ne remplacent pas une bonne gestion des secrets.
 - Codex ne limite pas les outils par agent : l'accès « lecture » y est une consigne.
 - Claude Code lit `AGENTS.md` seul à partir de la version 2.1.277. Avant, crée un `CLAUDE.md` contenant `@AGENTS.md`.
 

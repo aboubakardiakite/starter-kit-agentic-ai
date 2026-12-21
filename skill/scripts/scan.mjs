@@ -9,6 +9,9 @@ const NATIFS = new Set(['android', 'ios', 'macos', 'windows', 'linux', 'web']);
 const GRADLE = ['build.gradle.kts', 'build.gradle'];
 
 const lire = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+const scripts = (pkg) => { try { return JSON.parse(pkg)?.scripts ?? {}; } catch { return {}; } };
+// Un lien compte aussi, même cassé, sauf vers un dossier. Seul le type de la cible est lu.
+const estFichier = (abs, e) => { if (!e.isSymbolicLink()) return e.isFile(); try { return !fs.statSync(abs).isDirectory(); } catch { return true; } };
 const existe = (...p) => fs.existsSync(path.join(...p));
 
 const SECRET = /^\.env(\..+)?$/;
@@ -22,18 +25,18 @@ function parcourir(racine) {
   const indices = { base: [], deploiement: [] };
   const visiter = (rel, niveau, module, gradleParent, dansIndice) => {
     let entrees;
-    try { entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1)); } catch { illisibles.push(rel); return; }
+    try { entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1)); } catch { illisibles.push(rel || '.'); return; }
     const fichiers = entrees.filter((e) => e.isFile()).map((e) => e.name);
     const chemin = (nom) => path.posix.join(rel, nom);
+    for (const e of entrees) if (SECRET.test(e.name) && !MODELE.test(e.name) && estFichier(path.join(racine, rel, e.name), e)) secrets.push(chemin(e.name));
     for (const f of fichiers) {
-      if (SECRET.test(f) && !MODELE.test(f)) secrets.push(chemin(f));
       if (dansIndice) continue;
       if (INDICES_BASE.some((r) => r.test(chemin(f)))) indices.base.push(chemin(f));
       if (INDICES_DEPLOIEMENT.some((r) => r.test(chemin(f)))) indices.deploiement.push(chemin(f));
     }
     if (module) dossiers.push({ rel, fichiers, gradleParent });
     const pkg = fichiers.includes('package.json') && (module || niveau <= PROFONDEUR) ? lire(path.join(racine, rel, 'package.json')) : '';
-    if (/"deploy"\s*:/.test(pkg)) indices.deploiement.push(chemin('package.json'));
+    if (scripts(pkg).deploy) indices.deploiement.push(chemin('package.json'));
     const mobile = fichiers.includes('pubspec.yaml') || /"react-native"/.test(pkg);
     const gradle = gradleParent || GRADLE.some((f) => fichiers.includes(f));
     for (const e of entrees) {
@@ -69,7 +72,7 @@ function analyserDossier(racine, { rel, fichiers, gradleParent }) {
 
   if (a('package.json')) {
     let pkg = {};
-    try { pkg = JSON.parse(lire(path.join(abs, 'package.json'))); } catch { m.erreur = 'package.json illisible'; }
+    try { pkg = JSON.parse(lire(path.join(abs, 'package.json'))) ?? {}; } catch { m.erreur = 'package.json illisible'; }
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
     m.langages.push(deps.typescript || a('tsconfig.json') ? 'TypeScript' : 'JavaScript');
     for (const [d, nom] of Object.entries(FRAMEWORKS_NODE)) if (deps[d]) m.frameworks.push(nom);

@@ -1,4 +1,6 @@
-// Ajouter une IA : créer un fichier { nom, chemin(agent), rendre(agent) } et l'enregistrer ici.
+// Ajouter une IA : créer un fichier { nom, chemin(agent), rendre(agent), hooks } et l'enregistrer ici.
+// hooks : chemin ; activer : ce que l'utilisateur doit approuver ; fusionner(jsonExistant | null, { actif, politique, posees, depot }) → json ;
+//   avertir({ existant, politique, depot }) → textes ; entier : vrai si le fichier est propre au kit ; posees(…) : règles ajoutées, à retenir.
 import claude from './claude.mjs';
 import copilot from './copilot.mjs';
 import codex from './codex.mjs';

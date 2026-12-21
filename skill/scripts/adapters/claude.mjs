@@ -1,7 +1,61 @@
-// https://code.claude.com/docs/en/sub-agents
+// https://code.claude.com/docs/en/sub-agents, /hooks et /permissions
+import { niveauPour, cheminsBloques } from '../politique.mjs';
+import { GARDE, fusionnerHooks, poserCle, verifierListe, verifierObjet } from './hooks.mjs';
+
 const OUTILS = { lecture: 'Read, Grep, Glob', edition: 'Read, Grep, Glob, Edit, Write', complet: 'Read, Grep, Glob, Edit, Write, Bash' };
+const CHEMIN = '.claude/settings.json';
+const LISTES = ['deny', 'ask'];
+const LISTE_DU_NIVEAU = { bloquer: 'deny', demander: 'ask' };
+// Une seule ligne shell, sans args : Copilot lit aussi ce fichier et comprendrait mal args.
+const GROUPE = {
+  matcher: '^(Bash|PowerShell|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$',
+  hooks: [{ type: 'command', command: `node "\${CLAUDE_PROJECT_DIR}/${GARDE}" claude`, timeout: 10, onFailure: 'block' }],
+};
+
+// Motifs au format gitignore : un nom seul vaut à toute profondeur, « ! » exclut des règles qui le précèdent.
+const motifsSecrets = (ignores) => ['.env', '.env.*', ...['example', 'sample', 'template', 'dist'].map((m) => `!.env*${m}`), ...ignores.map((s) => `!/${s.replace(/^\.?\//, '')}`)];
+const surFichiers = (motifs) => ['Read', 'Edit'].flatMap((outil) => motifs.map((m) => `${outil}(${m})`));
+
+// Règles de permission qui doublent le contrôle, selon les niveaux actifs.
+function reglesNatives(politique) {
+  const regles = { deny: [], ask: [] };
+  const ajouter = (famille, ...liste) => regles[LISTE_DU_NIVEAU[niveauPour(politique, 'claude', famille)]]?.push(...liste);
+  ajouter('secrets', ...surFichiers(motifsSecrets(politique.secretsIgnores)));
+  ajouter('push-force', 'Bash(git push --force *)');
+  ajouter('push', 'Bash(git push *)');
+  for (const m of cheminsBloques(politique)) regles.deny.push(...surFichiers([`./${m.replace(/^\.\//, '')}`]));
+  return regles;
+}
+
+// posees : règles ajoutées par le kit la dernière fois ; les autres sont à l'utilisateur, même identiques aux nôtres.
+function repartir(existant, { politique, posees }, liste) {
+  const actuelles = verifierListe(existant?.permissions?.[liste], CHEMIN, `permissions.${liste}`);
+  const siennes = actuelles.filter((r) => !posees?.[liste]?.includes(r));
+  const voulues = politique ? reglesNatives(politique)[liste] : [];
+  return { actuelles, siennes, ajoutees: [...new Set(voulues)].filter((r) => !siennes.includes(r)) };
+}
+
 export default {
   nom: 'Claude Code',
   chemin: (a) => `.claude/agents/${a.nom}.md`,
   rendre: (a) => `---\n# Généré par agentkit : modifier .agentkit/agents/${a.nom}.json\nname: ${a.nom}\ndescription: ${JSON.stringify(a.description)}\ntools: ${OUTILS[a.acces]}\n---\n\n${a.instructions.trim()}\n`,
+  hooks: {
+    chemin: CHEMIN,
+    activer: 'ouvrir une nouvelle session dans le projet et approuver le dossier',
+    fusionner(existant, contexte = {}) {
+      const json = fusionnerHooks(existant, CHEMIN, contexte.actif === false ? null : GROUPE);
+      const avant = verifierObjet(json.permissions, CHEMIN, 'permissions');
+      let permissions = avant;
+      for (const liste of LISTES) {
+        const { actuelles, siennes, ajoutees } = repartir(json, contexte, liste);
+        // Les nôtres d'abord : nos exclusions « ! » ne doivent pas lever une règle de l'utilisateur.
+        const regles = [...ajoutees, ...siennes];
+        if (JSON.stringify(regles) !== JSON.stringify(actuelles)) permissions = poserCle(permissions, liste, regles);
+      }
+      return permissions === avant ? json : poserCle(json, 'permissions', permissions);
+    },
+    // Règles à retenir dans le manifeste, pour ne retirer plus tard que celles du kit.
+    posees: (existant, contexte) => Object.fromEntries(LISTES.map((l) => [l, repartir(existant, contexte, l).ajoutees])),
+    avertir: ({ existant }) => (existant?.disableAllHooks === true ? [`${CHEMIN} contient disableAllHooks : les hooks sont coupés, le contrôle ne tournera pas.`] : []),
+  },
 };

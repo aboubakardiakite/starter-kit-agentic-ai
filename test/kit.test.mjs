@@ -43,7 +43,7 @@ test('seul ce qui est validé est généré, et rien sans le bon code', () => {
   poser(r);
   assert.match(lire(r, 'AGENTS.md'), /npm run test/);
   assert.doesNotMatch(lire(r, 'AGENTS.md'), /npm run build/);
-  assert.deepEqual(JSON.parse(lire(r, '.claude/settings.json')).permissions.deny, ['Read(./.env)', 'Edit(./.env)']);
+  assert.ok(JSON.parse(lire(r, '.claude/settings.json')).permissions.deny.includes('Read(.env)'));
   assert.deepEqual(verifier(r).erreurs, []);
 });
 
@@ -51,7 +51,7 @@ test('le texte et les réglages existants sont conservés', () => {
   const r = projet({ ...NODE, 'CLAUDE.md': 'Mes consignes\n', '.claude/settings.json': '{"model":"x","permissions":{"deny":["Read(./a)"],"allow":["Bash(ls)"]}}' });
   init(r, ['claude']); poser(r);
   assert.equal(lire(r, 'CLAUDE.md'), '@AGENTS.md\n\nMes consignes\n');
-  regler(r, (c) => { c.gardeFous.chemins = []; }); poser(r);
+  regler(r, (c) => { c.gardeFous.familles = {}; }); poser(r);
   assert.deepEqual(JSON.parse(lire(r, '.claude/settings.json')), { model: 'x', permissions: { deny: ['Read(./a)'], allow: ['Bash(ls)'] } });
   assert.equal(lire(r, 'CLAUDE.md').match(/@AGENTS/g).length, 1);
 });

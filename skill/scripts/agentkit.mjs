@@ -3,34 +3,42 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanner } from './scan.mjs';
 import adapters from './adapters/index.mjs';
-import { migrer, cheminsBloques, secretsExposes } from './politique.mjs';
+import { dansDepot, GARDE } from './adapters/hooks.mjs';
+import { FAMILLES } from './garde/regles.mjs';
+import { Erreur } from './erreur.mjs';
+import { aDesRegles, cheminsBloques, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
 const FIN = '<!-- agentkit:fin -->';
 const ACCES = ['lecture', 'edition', 'complet'];
 const LIGNES_MAX = 60;
 const KO_MAX = 40;
-class Erreur extends Error {}
+const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
+const DOSSIER_GARDE = path.posix.dirname(GARDE);
+const POLITIQUE = '.agentkit/politique.json';
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const unix = (s) => s.replace(/\r\n/g, '\n'); // Git peut convertir les fins de ligne sous Windows
 const joli = (o) => JSON.stringify(o, null, 2) + '\n';
 const lire = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
 const ecrire = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 function lireJson(racine, rel, defaut) {
   const t = lire(path.join(racine, rel));
   if (t === null) return defaut;
-  try { return JSON.parse(t); } catch (e) { throw new Erreur(`${rel} n'est pas un JSON valide : ${e.message}`); }
+  try { return JSON.parse(t.replace(/^\uFEFF/, '')); } catch (e) { throw new Erreur(`${rel} n'est pas un JSON valide : ${e.message}`); }
 }
 
 // Interdit d'écrire hors du projet, y compris à travers un lien symbolique.
 function cible(racine, rel) {
   const abs = path.resolve(racine, rel);
   let p = abs;
-  while (!fs.existsSync(p)) p = path.dirname(p);
-  const hors = path.relative(fs.realpathSync(racine), fs.realpathSync(p));
+  while (!fs.lstatSync(p, { throwIfNoEntry: false })) p = path.dirname(p);
+  let reel;
+  try { reel = fs.realpathSync(p); } catch { throw new Erreur(`${rel} sort du projet ou suit un lien cassé`); }
+  const hors = path.relative(fs.realpathSync(racine), reel);
   if (hors.startsWith('..') || path.isAbsolute(hors)) throw new Erreur(`${rel} sort du projet`);
   return abs;
 }
@@ -45,7 +53,9 @@ export function chargerConfig(racine) {
   const c = lireJson(racine, '.agentkit/config.json', null);
   if (!c) throw new Erreur('Configuration absente : lancer d\'abord init --outils …');
   verifierOutils(c.outils);
-  return migrer({ description: '', commandes: {}, regles: [], ...c });
+  const config = migrer({ description: '', commandes: {}, regles: [], ...c });
+  controlerPolitique(config);
+  return config;
 }
 
 export function chargerAgents(racine) {
@@ -66,10 +76,14 @@ export function chargerAgents(racine) {
 export function init(racine, outils) {
   const scan = scanner(racine);
   const avant = lireJson(racine, '.agentkit/config.json', null);
-  const c = migrer({ langue: 'fr', description: '', outils: [], commandes: {}, regles: [], ...(avant ?? { gardeFous: { chemins: scan.secrets.map((motif) => ({ motif, niveau: 'bloquer' })) } }) });
+  const c = migrer({ langue: 'fr', description: '', outils: [], commandes: {}, regles: [], ...avant });
+  const nouvelles = !avant?.gardeFous?.familles; // proposées une fois : les choix faits ensuite sont gardés, même {}
+  if (nouvelles) c.gardeFous.familles = proposer(scan).familles;
+  controlerPolitique(c);
   if (outils) c.outils = [...new Set(outils)];
   verifierOutils(c.outils);
   const infos = [];
+  if (nouvelles) infos.push(`Garde-fous proposés, à valider ou changer dans gardeFous.familles : ${FAMILLES.filter((f) => c.gardeFous.familles[f.id]).map((f) => `${f.titre} (${f.id} : ${f.defaut})`).join(' ; ')}`);
   for (const [nom, d] of Object.entries(scan.commandes)) {
     const actuel = c.commandes[nom];
     if (!actuel) { c.commandes[nom] = { ...d, statut: 'a_valider' }; infos.push(`Commande à valider : ${nom} → ${d.commande} (${d.source})`); }
@@ -80,6 +94,7 @@ export function init(racine, outils) {
   ecrire(cible(racine, '.agentkit/config.json'), joli(c));
   ecrire(cible(racine, '.agentkit/scan.json'), joli(scan));
   ecrire(cible(racine, '.agentkit/.gitignore'), 'brouillon/\nscan.json\n');
+  ecrire(cible(racine, '.agentkit/.gitattributes'), '* text=auto eol=lf\n');
   return { config: c, scan, infos };
 }
 
@@ -94,8 +109,8 @@ function section(c) {
   }
   const regles = c.regles.filter((r) => r.statut === 'valide');
   if (regles.length) l.push('## Règles', '', ...regles.map((r) => `- ${r.texte}`), '');
-  const bloques = cheminsBloques(c.gardeFous);
-  if (bloques.length) l.push('## Ne jamais lire ni modifier', '', ...bloques.map((i) => `- \`${i}\``), '');
+  const interdits = consignes(c.gardeFous);
+  if (interdits.length) l.push('## Ne jamais lire ni modifier', '', ...interdits.map((i) => `- ${i}`), '');
   while (l.at(-1) === '') l.pop();
   return [...l, FIN].join('\n');
 }
@@ -108,17 +123,49 @@ function fusionner(avant, bloc, fichier) {
   return avant.slice(0, i) + bloc + avant.slice(j + FIN.length);
 }
 
-const interditsClaude = (chemins) => chemins.flatMap((i) => [`Read(./${i})`, `Edit(./${i})`]);
+// Ajoute au plan le contrôle, sa politique et les hooks de chaque IA.
+function planifierGardeFous(racine, config, manifeste, ajouter) {
+  const politique = politiqueActive(config);
+  const actifs = aDesRegles(politique);
+  if (actifs) {
+    for (const f of fs.readdirSync(SOURCE_GARDE).filter((n) => n.endsWith('.mjs')).sort()) ajouter(`${DOSSIER_GARDE}/${f}`, lire(path.join(SOURCE_GARDE, f)), true);
+    ajouter(POLITIQUE, joli(politique), true);
+  }
+  const depot = dansDepot(racine);
+  const regles = {}; const avertissements = [];
+  for (const [ia, { hooks }] of Object.entries(adapters)) {
+    const actif = actifs && config.outils.includes(ia);
+    const posees = manifeste.regles?.[ia] ?? (ia === 'claude' ? { deny: manifeste.interdits ?? [] } : {}); // interdits : ancien manifeste
+    // Le fichier partagé d'une IA non choisie n'est analysé que si le kit y a laissé quelque chose.
+    const trace = () => !hooks.entier && (lire(path.join(racine, hooks.chemin))?.includes(DOSSIER_GARDE) || Object.values(posees).some((l) => l.length));
+    if (!actif && !trace()) continue;
+    const existant = hooks.entier ? null : lireJson(racine, hooks.chemin, null);
+    const contexte = { actif, politique: actif ? politique : null, posees, depot };
+    const apres = hooks.fusionner(existant, contexte);
+    if (hooks.entier || JSON.stringify(existant ?? {}) !== JSON.stringify(apres)) ajouter(hooks.chemin, joli(apres), hooks.entier);
+    if (!actif) continue;
+    if (hooks.posees) regles[ia] = hooks.posees(existant, contexte);
+    avertissements.push(...hooks.avertir({ existant, politique, depot }));
+  }
+  return { politique, actifs, regles, avertissements };
+}
+
+// Un fichier propre au kit et devenu inutile est supprimé : laissé en place, un hook continuerait d'agir.
+const retirable = (rel) => rel === POLITIQUE || rel.startsWith(`${DOSSIER_GARDE}/`) || Object.values(adapters).some((a) => a.hooks.entier && a.hooks.chemin === rel);
 
 export function planifier(racine, remplacer = []) {
   const c = chargerConfig(racine);
   const agents = chargerAgents(racine);
-  const manifeste = lireJson(racine, '.agentkit/manifeste.json', { fichiers: {}, interdits: [] });
+  const manifeste = lireJson(racine, '.agentkit/manifeste.json', { fichiers: {} });
   const plan = [];
   const ajouter = (rel, apres, entier) => {
     const avant = lire(cible(racine, rel));
-    let etat = avant === null ? 'nouveau' : avant === apres ? 'identique' : 'modifie';
-    if (entier && etat === 'modifie' && manifeste.fichiers[rel] !== sha(avant) && !remplacer.includes(rel)) etat = 'conflit';
+    let etat = 'modifie';
+    if (avant === null) etat = 'nouveau';
+    else if (apres === null) etat = 'supprime';
+    else if (avant === apres || (entier && unix(avant) === unix(apres))) etat = 'identique';
+    const intact = () => [avant, unix(avant)].some((t) => sha(t) === manifeste.fichiers[rel]);
+    if (entier && ['modifie', 'supprime'].includes(etat) && !intact() && !remplacer.includes(rel)) etat = 'conflit';
     plan.push({ rel, avant, apres, etat, entier });
   };
 
@@ -138,18 +185,13 @@ export function planifier(racine, remplacer = []) {
       const seulement = propre.trim() || texte.includes(DEBUT);
       ajouter('CLAUDE.md', seulement ? fusionner(texte, bloc, 'CLAUDE.md') : `@AGENTS.md\n\n${texte}`);
     }
-
-    const s = lireJson(racine, '.claude/settings.json', {});
-    const anciens = new Set(manifeste.interdits);
-    const voulus = interditsClaude(cheminsBloques(c.gardeFous));
-    const existants = s.permissions?.deny ?? [];
-    const deny = [...new Set([...existants.filter((d) => !anciens.has(d)), ...voulus])];
-    if (JSON.stringify([...deny].sort()) !== JSON.stringify([...existants].sort())) {
-      ajouter('.claude/settings.json', joli({ ...s, permissions: { ...s.permissions, deny } }));
-    }
   }
+  // Le contrôle passe avant les hooks, les suppressions en dernier : un hook en place trouve toujours son contrôle.
+  const garde = planifierGardeFous(racine, c, manifeste, ajouter);
   for (const o of c.outils) for (const a of agents) ajouter(adapters[o].chemin(a), adapters[o].rendre(a), true);
 
+  const poses = new Set(plan.map((p) => p.rel));
+  for (const rel of Object.keys(manifeste.fichiers)) if (!poses.has(rel) && retirable(rel) && lire(cible(racine, rel)) !== null) ajouter(rel, null, true);
   const prevus = new Set(plan.map((p) => p.rel));
   const orphelins = Object.keys(manifeste.fichiers).filter((f) => !prevus.has(f) && fs.existsSync(path.join(racine, f)));
   const attente = [
@@ -157,14 +199,14 @@ export function planifier(racine, remplacer = []) {
     ...c.regles.filter((r) => r.statut === 'a_valider').map((r) => `règle : ${r.texte} (origine : ${r.origine ?? 'inconnue'})`),
   ];
   const code = sha(JSON.stringify(plan.map((p) => [p.rel, p.avant, p.apres, p.etat]))).slice(0, 8);
-  return { config: c, plan, orphelins, attente, code, manifeste, lignes: bloc.split('\n').length };
+  return { config: c, plan, orphelins, attente, code, manifeste, garde, avertissements: garde.avertissements, lignes: bloc.split('\n').length };
 }
 
 export function brouillon(racine, remplacer) {
   const r = planifier(racine, remplacer);
   const base = cible(racine, '.agentkit/brouillon');
   fs.rmSync(base, { recursive: true, force: true });
-  for (const p of r.plan) if (p.etat !== 'identique') ecrire(path.join(base, p.rel), p.apres);
+  for (const p of r.plan) if (p.etat !== 'identique' && p.apres !== null) ecrire(path.join(base, p.rel), p.apres);
   return r;
 }
 
@@ -174,11 +216,15 @@ export function appliquer(racine, code, remplacer) {
   if (conflits.length) throw new Erreur(`Modifié à la main, rien n'a été écrit : ${conflits.map((p) => p.rel).join(', ')}`);
   if (code !== r.code) throw new Erreur('Code absent ou périmé, rien n\'a été écrit. Relancer brouillon et refaire valider.');
   const ecrits = r.plan.filter((p) => p.etat !== 'identique');
-  for (const p of ecrits) ecrire(cible(racine, p.rel), p.apres);
+  for (const p of ecrits) {
+    const abs = cible(racine, p.rel);
+    if (p.apres !== null) { ecrire(abs, p.apres); continue; }
+    fs.rmSync(abs);
+    if (!fs.readdirSync(path.dirname(abs)).length) fs.rmdirSync(path.dirname(abs));
+  }
   const fichiers = Object.fromEntries(r.orphelins.map((f) => [f, r.manifeste.fichiers[f]]));
-  for (const p of r.plan) if (p.entier) fichiers[p.rel] = sha(p.apres);
-  const interdits = r.config.outils.includes('claude') ? interditsClaude(cheminsBloques(r.config.gardeFous)) : r.manifeste.interdits;
-  ecrire(cible(racine, '.agentkit/manifeste.json'), joli({ fichiers, interdits }));
+  for (const p of r.plan) if (p.entier && p.apres !== null) fichiers[p.rel] = sha(unix(p.apres));
+  ecrire(cible(racine, '.agentkit/manifeste.json'), joli({ fichiers, regles: r.garde.regles }));
   fs.rmSync(path.join(racine, '.agentkit/brouillon'), { recursive: true, force: true });
   return ecrits.map((p) => p.rel);
 }
@@ -223,6 +269,41 @@ function afficherDiff(racine, p) {
   console.log(r.error || !r.stdout ? p.apres : r.stdout);
 }
 
+const estControle = (rel) => rel.startsWith(`${DOSSIER_GARDE}/`);
+const estGarde = (rel) => estControle(rel) || rel === POLITIQUE || Object.values(adapters).some((a) => a.hooks.chemin === rel);
+
+function afficherBrouillon(racine, r) {
+  if (r.attente.length) console.log(`Pas encore validé, donc exclu :\n${r.attente.map((a) => `- ${a}`).join('\n')}\n`);
+  const ch = r.plan.filter((p) => p.etat !== 'identique');
+  if (!ch.length) { console.log('Tout est à jour.'); return; }
+  if (ch.some((p) => estGarde(p.rel))) {
+    const noms = Object.fromEntries(r.config.outils.map((o) => [o, adapters[o].nom]));
+    console.log(r.garde.actifs ? `Garde-fous :\n${resumer(r.garde.politique, noms).map((l) => `- ${l}`).join('\n')}` : 'Garde-fous : aucun, le contrôle est retiré.');
+    for (const a of r.avertissements) console.log(`ATTENTION ${a}`);
+    console.log('');
+  }
+  // Le contrôle est une copie du kit : une ligne suffit, sauf pour un conflit.
+  const copies = ch.filter((p) => estControle(p.rel) && p.etat !== 'conflit');
+  const ligne = (titre, liste) => { if (liste.length) console.log(`=== CONTRÔLE : ${DOSSIER_GARDE}/, ${titre} (${liste.length}) : ${liste.map((p) => path.posix.basename(p.rel)).join(', ')}\n`); };
+  ligne('fichiers du kit copiés tels quels', copies.filter((p) => p.apres !== null));
+  ligne('fichiers supprimés', copies.filter((p) => p.apres === null));
+  for (const p of ch.filter((x) => !copies.includes(x))) {
+    console.log(`=== ${p.etat.toUpperCase()} : ${p.rel}`);
+    if (p.apres === null) console.log('Fichier du kit devenu inutile, à supprimer.\n'); else afficherDiff(racine, p);
+  }
+  if (ch.some((p) => p.etat === 'conflit')) console.log('CONFLIT : ces fichiers contiennent des changements faits à la main. Demander à l\'utilisateur avant d\'utiliser --remplacer.');
+  else console.log(`Rien n'est encore écrit. Après accord de l'utilisateur : appliquer --code ${r.code}`);
+}
+
+function afficherActivation(racine) {
+  const { config, garde, avertissements } = planifier(racine);
+  if (!garde.actifs) { console.log('\nPlus aucun garde-fou actif. Ouvrir une nouvelle session dans chaque IA.'); return; }
+  console.log('\nGarde-fous installés. Aucune protection avant ces étapes, à faire par l\'utilisateur :');
+  for (const o of config.outils) console.log(`- ${adapters[o].nom} : ${adapters[o].hooks.activer}`);
+  console.log('Node 20 ou plus est nécessaire pour toutes les personnes qui travaillent sur le projet avec ces IA.');
+  for (const a of avertissements) console.log(`ATTENTION ${a}`);
+}
+
 const AIDE = `agentkit : instructions et agents IA, validés par l'utilisateur
 
   scan                                analyse le projet, n'écrit rien
@@ -255,17 +336,13 @@ function principal(argv) {
       console.log('Configuration : .agentkit/config.json'); break;
     }
     case 'nouvel-agent': console.log(`Créé : ${nouvelAgent(racine, libres[0], opts)}`); break;
-    case 'brouillon': {
-      const r = brouillon(racine, liste(opts.remplacer));
-      if (r.attente.length) console.log(`Pas encore validé, donc exclu :\n${r.attente.map((a) => `- ${a}`).join('\n')}\n`);
-      const ch = r.plan.filter((p) => p.etat !== 'identique');
-      if (!ch.length) { console.log('Tout est à jour.'); break; }
-      for (const p of ch) { console.log(`=== ${p.etat.toUpperCase()} : ${p.rel}`); afficherDiff(racine, p); }
-      if (ch.some((p) => p.etat === 'conflit')) console.log('CONFLIT : ces fichiers contiennent des changements faits à la main. Demander à l\'utilisateur avant d\'utiliser --remplacer.');
-      else console.log(`Rien n'est encore écrit. Après accord de l'utilisateur : appliquer --code ${r.code}`);
+    case 'brouillon': afficherBrouillon(racine, brouillon(racine, liste(opts.remplacer))); break;
+    case 'appliquer': {
+      const ecrits = appliquer(racine, opts.code, liste(opts.remplacer));
+      console.log(`Écrit :\n${ecrits.map((f) => `- ${f}${fs.existsSync(path.join(racine, f)) ? '' : ' (supprimé)'}`).join('\n') || '- rien, tout était à jour'}`);
+      if (ecrits.some(estGarde)) afficherActivation(racine);
       break;
     }
-    case 'appliquer': console.log(`Écrit :\n${appliquer(racine, opts.code, liste(opts.remplacer)).map((f) => `- ${f}`).join('\n') || '- rien, tout était à jour'}`); break;
     case 'verifier': {
       const { erreurs, alertes } = verifier(racine);
       erreurs.forEach((e) => console.log(`ERREUR ${e}`));

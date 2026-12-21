@@ -1,10 +1,19 @@
-// Politique de garde-fous : migration de la configuration et secrets protégés. Aucun accès disque.
+// Politique de garde-fous : proposition, migration, contrôle et résumé de la configuration. Aucun accès disque.
 import { correspond } from './garde/motifs.mjs';
+import { FAMILLES } from './garde/regles.mjs';
+import { Erreur } from './erreur.mjs';
 
 export { correspond };
 export const NIVEAUX = ['bloquer', 'demander', 'autoriser'];
 
 const VIDE = () => ({ familles: {}, chemins: [], commandes: [], mcpLecture: [], parOutil: {} });
+const estObjet = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+// Familles utiles au projet, au niveau par défaut. Base et déploiement seulement si le scan en a trouvé des indices.
+export function proposer(scan) {
+  const utile = ({ id }) => (id.startsWith('base-') ? scan.indices.base.length > 0 : id !== 'deploiement' || scan.indices.deploiement.length > 0);
+  return { ...VIDE(), familles: Object.fromEntries(FAMILLES.filter(utile).map((f) => [f.id, f.defaut])) };
+}
 
 // Configuration version 1 ou 2 → version 2, sans modifier l'original. Relancer la migration ne change rien.
 export function migrer(config) {
@@ -14,9 +23,79 @@ export function migrer(config) {
   return { ...reste, version: 2, secretsIgnores: reste.secretsIgnores ?? [], gardeFous: { ...VIDE(), ...reste.gardeFous, chemins } };
 }
 
+// Une faute de frappe rendrait un garde-fou inactif sans le dire : elle arrête tout.
+export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
+  const ko = (champ, m) => { throw new Erreur(`.agentkit/config.json, ${champ} : ${m}`); };
+  const familles = (objet, champ) => {
+    if (!estObjet(objet)) ko(champ, 'objet attendu');
+    for (const [id, niveau] of Object.entries(objet)) {
+      if (!FAMILLES.some((f) => f.id === id)) ko(champ, `famille inconnue « ${id} ». Disponibles : ${FAMILLES.map((f) => f.id).join(', ')}`);
+      if (!NIVEAUX.includes(niveau)) ko(`${champ}.${id}`, `niveau attendu parmi ${NIVEAUX.join(', ')}`);
+    }
+  };
+  const textes = (liste, champ) => { if (!Array.isArray(liste) || liste.some((x) => typeof x !== 'string' || !x.trim())) ko(champ, 'liste de textes attendue'); };
+  familles(g.familles, 'gardeFous.familles');
+  for (const champ of ['chemins', 'commandes']) {
+    if (!Array.isArray(g[champ]) || g[champ].some((r) => typeof r?.motif !== 'string' || !r.motif.trim() || !NIVEAUX.includes(r.niveau))) ko(`gardeFous.${champ}`, `liste de { motif, niveau } attendue, niveau parmi ${NIVEAUX.join(', ')}`);
+  }
+  textes(g.mcpLecture, 'gardeFous.mcpLecture');
+  textes(secretsIgnores, 'secretsIgnores');
+  if (!estObjet(g.parOutil)) ko('gardeFous.parOutil', 'objet attendu');
+  for (const [ia, objet] of Object.entries(g.parOutil)) {
+    if (!['claude', 'copilot', 'codex'].includes(ia)) ko('gardeFous.parOutil', `IA inconnue « ${ia} »`);
+    familles(objet, `gardeFous.parOutil.${ia}`);
+  }
+}
+
+// Contenu de .agentkit/politique.json, le seul fichier lu par le contrôle installé.
+export function politiqueActive({ gardeFous, secretsIgnores }) {
+  const { familles, chemins, commandes, mcpLecture, parOutil } = gardeFous;
+  return { familles, chemins, commandes, mcpLecture, parOutil, secretsIgnores };
+}
+
+export const niveauPour = (politique, ia, famille) => politique.parOutil[ia]?.[famille] ?? politique.familles[famille] ?? 'autoriser';
+
+const personnelles = (politique) => [...politique.chemins, ...politique.commandes];
+
+// Faux si aucune règle ne peut refuser ni demander : le contrôle n'a alors pas à être installé.
+export const aDesRegles = (politique) => [
+  ...Object.values(politique.familles), ...Object.values(politique.parOutil).flatMap((o) => Object.values(o)), ...personnelles(politique).map((r) => r.niveau),
+].some((n) => n !== 'autoriser');
+
 export const cheminsBloques = (gardeFous) => gardeFous.chemins.filter((c) => c.niveau === 'bloquer').map((c) => c.motif);
+
+// Lignes de la section « Ne jamais lire ni modifier » d'AGENTS.md.
+export function consignes(gardeFous) {
+  const secrets = gardeFous.familles.secrets ?? 'autoriser';
+  return [
+    ...(secrets === 'autoriser' ? [] : [`Clés et mots de passe${secrets === 'demander' ? ', sauf accord de l’utilisateur' : ''} : \`.env\` et ses variantes (les modèles comme \`.env.example\` sont permis), clés privées, identifiants cloud`]),
+    ...cheminsBloques(gardeFous).map((m) => `\`${m}\``),
+  ];
+}
 
 export const secretProtege = (gardeFous, chemin) => gardeFous.familles.secrets === 'bloquer' || cheminsBloques(gardeFous).some((m) => correspond(m, chemin));
 
 // Secrets trouvés par le scan, ni protégés ni ignorés volontairement.
 export const secretsExposes = (config, scan) => scan.secrets.filter((s) => !config.secretsIgnores.includes(s) && !secretProtege(config.gardeFous, s));
+
+const VERBES = { lire: 'lire', ecrire: 'modifier' };
+const exemple = (a) => a.texte ?? a.outil ?? `${VERBES[a.type]} ${a.chemin}`;
+
+// Résumé lisible : une ligne par famille, puis les règles personnelles. noms : { ia: nom affiché } des IA choisies.
+export function resumer(politique, noms) {
+  const lignes = FAMILLES.map((f) => {
+    const ecarts = Object.keys(noms).filter((ia) => politique.parOutil[ia]?.[f.id]).map((ia) => ` ; ${noms[ia]} : ${politique.parOutil[ia][f.id]}`);
+    return `${f.titre} : ${politique.familles[f.id] ?? 'non activé'}${ecarts.join('')} (ex. : ${exemple(f.exemple)})`;
+  });
+  for (const r of politique.chemins) lignes.push(`Règle personnelle, chemin ${r.motif} : ${r.niveau}`);
+  for (const r of politique.commandes) lignes.push(`Règle personnelle, commande ${r.motif} : ${r.niveau}`);
+  if (politique.mcpLecture.length) lignes.push(`Outils MCP déclarés en lecture seule, sans contrôle : ${politique.mcpLecture.join(', ')}`);
+  if (politique.secretsIgnores.length) lignes.push(`Secrets volontairement non protégés : ${politique.secretsIgnores.join(', ')}`);
+  return lignes;
+}
+
+// Ce que cette IA devrait demander, en clair.
+export const aDemander = (politique, ia) => [
+  ...FAMILLES.filter((f) => niveauPour(politique, ia, f.id) === 'demander').map((f) => f.titre),
+  ...personnelles(politique).filter((r) => r.niveau === 'demander').map((r) => r.motif),
+];
