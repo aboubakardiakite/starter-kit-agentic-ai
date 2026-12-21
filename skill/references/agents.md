@@ -24,8 +24,13 @@ Dans Codex, cet accès est une consigne, pas un blocage : dis-le si Codex est ch
 `instructions` contient, dans cet ordre :
 - **Rôle** : une phrase.
 - **Étapes** : ce qu'il lit et vérifie, avec le fichier qui montre chaque convention.
+- **Réussite** : un critère que l'on peut vérifier, tourné vers le but réel. « Les tests passent » ne suffit pas.
 - **Limites** : ce qu'il ne fait pas, et quoi faire si une information manque. Il ne voit pas ta conversation : écris tout ce dont il a besoin.
 - **Format de sortie** : un modèle court.
+
+Pour un accès `edition` ou `complet`, écris aussi :
+- dans les Limites, les dossiers qu'il peut modifier et ceux qu'il laisse. C'est une consigne, pas un blocage, sauf si une règle de `gardeFous.chemins` la double (elle bloque aussi la lecture) ;
+- dans les Étapes : annoncer son plan avant de modifier ; après deux échecs de la même vérification, s'arrêter et rendre ce qui échoue, ce qu'il a tenté et la suite proposée.
 
 ## 4. Relier au projet
 - `sources` : les fichiers ou dossiers que l'agent doit lire, parmi ceux que tu as lus. Ni motif (`*`), ni secret.
@@ -37,9 +42,9 @@ Dans Codex, cet accès est une consigne, pas un blocage : dis-le si Codex est ch
 ## 5. Essayer
 Choisis un cas réel dont tu peux juger la réponse : un travail déjà terminé, ou un fichier dont tu connais un défaut. Annonce avant de commencer, puis attends la réponse :
 
-> « Je propose d'essayer l'agent sur <cas>. Il lira environ <n> fichiers, soit à peu près <t> tokens de ton abonnement. Tu peux refuser : l'agent sera créé quand même, marqué « essai non fait ». »
+> « Je propose d'essayer l'agent sur <cas>. Il lira environ <n> fichiers, soit au moins <t> tokens. Tu peux refuser : l'agent sera créé quand même, marqué « essai non fait ». »
 
-Compte environ un token pour 4 caractères lus.
+Compte environ un token pour 4 caractères lus. C'est un minimum : la réponse et les relectures du contexte s'ajoutent.
 
 **Refusé** : ne lance pas `KIT essai`, ne modifie pas le champ `essai`, passe à l'étape 7.
 
@@ -48,17 +53,24 @@ Compte environ un token pour 4 caractères lus.
 - Accès `edition` ou `complet` : travaille dans un worktree Git temporaire, hors du projet.
   1. `git worktree add --detach <dossier temporaire du système>/essai-<nom>`. Il contient le dernier commit seulement : ni les changements en cours, ni les fichiers ignorés, ni les dépendances installées.
   2. Fais tout le travail avec des chemins de ce dossier. Un worktree isole les fichiers, pas la base ni les services : aucune migration, aucun envoi, aucun déploiement pendant un essai.
-  3. Garde le résultat de `git -C <worktree> status --short` et de `git -C <worktree> diff` pour le montrer.
-  4. `git worktree remove --force <worktree>` demande une confirmation si les garde-fous sont actifs : préviens que c'est normal. Dans Codex, donne la commande à l'utilisateur.
+  3. Un fichier interdit dans le projet le reste ici, même si le contrôle le laisse passer : les règles de `gardeFous.chemins` ne valent que dans le projet. `rm` y demande une confirmation (Codex bloque) ; `git checkout -- .`, `git restore` et `git reset --hard` y sont bloqués dans toutes les IA. Pour repartir de zéro, retire le worktree et refais-en un.
+  4. Garde le résultat de `git -C <worktree> status --short` et de `git -C <worktree> diff` pour le montrer.
+  5. `git worktree remove --force <worktree>` demande une confirmation si les garde-fous sont actifs : préviens que c'est normal. Dans Codex, donne la commande à l'utilisateur.
 - Projet sans dépôt Git : n'essaie pas un agent qui modifie des fichiers, laisse l'essai `non_fait` et dis pourquoi.
 
 ## 6. Juger l'essai
-Relis chaque affirmation du résultat dans les fichiers. L'essai est réussi si l'agent a suivi ses étapes, respecté ses limites et son format, trouvé ce que tu savais, et rien inventé.
+Relis chaque affirmation du résultat dans les fichiers. L'essai est réussi si le critère de Réussite est atteint, sans rien d'inventé, et si l'agent a respecté ses étapes, ses limites et son format.
 
-`KIT essai <nom> --etat reussi --resume "une ligne sur ce que l'essai a montré"`, ou `--etat echoue` avec ce qui a manqué. Un échec bloque `appliquer`. Corrige l'agent : toute modification annule l'essai, donc propose d'en refaire un, avec son coût. S'il est refusé, dis que le dernier essai avait échoué et que la correction n'est pas essayée. Présente toujours l'état comme ta déclaration, pas comme une preuve.
+`KIT essai <nom> --etat reussi --resume "une ligne sur ce que l'essai a montré"`, ou `--etat echoue` avec ce qui a manqué. Un échec bloque `appliquer`. Cherche d'abord la cause : consigne mal comprise, mauvais outil ou commande, information absente ou périmée. Corrige cette cause seulement. Toute modification annule l'essai, donc propose d'en refaire un, avec son coût. S'il est refusé, dis que le dernier essai avait échoué et que la correction n'est pas essayée. Présente toujours l'état comme ta déclaration, pas comme une preuve.
 
 ## 7. Montrer et appliquer
-`KIT brouillon`, puis montre ensemble : le rôle, l'accès et sa raison, les instructions complètes, les sources, et le résultat de l'essai ou « essai non fait ». Demande : « Est-ce que je crée cet agent ? ». Après un oui, `KIT appliquer --code <code>` puis `KIT verifier`. Termine par une phrase prête à copier pour l'appeler : « Utilise l'agent <nom> pour <cas> ».
+`KIT brouillon`, puis montre tout son contenu, car le code l'applique en entier :
+- l'agent : rôle, accès et sa raison, instructions complètes, sources, résultat de l'essai ou « essai non fait » ;
+- chaque autre fichier modifié. Si des garde-fous changent, montre leur résumé et chaque ligne ATTENTION.
+
+Demande : « Est-ce que je crée cet agent ? ». S'il y a d'autres changements, nomme-les dans la question : « … et est-ce que je passe aussi `push` à autoriser ? ». Si l'utilisateur en refuse un, retire-le de la configuration et refais le brouillon.
+
+Après un oui, `KIT appliquer --code <code>` puis `KIT verifier`. Termine par une phrase prête à copier : « Utilise l'agent <nom> pour <cas> ». Claude Code surveille `.claude/agents/` pendant la session ; la documentation de Copilot et de Codex ne le dit pas. Si l'agent n'apparaît pas, fais rouvrir l'IA.
 
 ## Exemple complet
 Dans ce projet, l'IA a lu les dernières migrations et la documentation du schéma. Pour chaque convention vue plusieurs fois, elle cite le fichier qui la montre le mieux. L'accès `lecture` suffit, car l'agent rend un avis.
@@ -68,7 +80,7 @@ Dans ce projet, l'IA a lu les dernières migrations et la documentation du sché
   "nom": "relecteur-migrations",
   "description": "Relit une migration SQL avant sa fusion. À utiliser quand un fichier est ajouté dans db/migrations.",
   "acces": "lecture",
-  "instructions": "Rôle : tu relis une migration SQL de ce projet avant sa fusion et tu dis si elle peut passer sans risque.\n\nÉtapes :\n1. Lis la migration demandée. Si aucune n'est nommée, réponds seulement qu'il te faut son nom : tu ne peux pas lancer Git.\n2. Lis `docs/schema.md` et les migrations précédentes qui touchent la même table.\n3. Vérifie chaque point :\n   - Numéro : unique dans `db/migrations` et plus grand que tous les autres.\n   - Colonne ajoutée à une table existante : elle accepte NULL ou a une valeur par défaut, comme dans `db/migrations/V7__statut_facture.sql`.\n   - Index sur une table existante : créé avec CONCURRENTLY, seul dans son fichier, comme dans `db/migrations/V8__index_facture_client.sql`.\n   - Colonne ou table supprimée ou renommée : cherche son ancien nom dans le code et cite chaque fichier qui l'utilise encore.\n   - Documentation : `docs/schema.md` décrit le nouvel état.\n4. Relis la ligne en cause avant d'écrire chaque remarque.\n\nLimites :\n- Ne modifie aucun fichier.\n- Ne propose pas de changer une migration déjà fusionnée : propose une nouvelle migration.\n- Si un point ne peut pas être vérifié en lisant les fichiers (taille d'une table, durée d'un verrou), écris « à vérifier » et dis comment.\n\nFormat de sortie :\nVerdict : à fusionner, à corriger ou à vérifier.\nPuis une ligne par remarque : fichier:ligne, problème, conséquence, correction proposée.\nSans remarque, écris la liste des points vérifiés.",
+  "instructions": "Rôle : tu relis une migration SQL de ce projet avant sa fusion et tu dis si elle peut passer sans risque.\n\nÉtapes :\n1. Lis la migration demandée. Si aucune n'est nommée, réponds seulement qu'il te faut son nom : tu ne peux pas lancer Git.\n2. Lis `docs/schema.md` et les migrations précédentes qui touchent la même table.\n3. Vérifie chaque point :\n   - Numéro : unique dans `db/migrations` et plus grand que tous les autres.\n   - Colonne ajoutée à une table existante : elle accepte NULL ou a une valeur par défaut, comme dans `db/migrations/V7__statut_facture.sql`.\n   - Index sur une table existante : créé avec CONCURRENTLY, seul dans son fichier, comme dans `db/migrations/V8__index_facture_client.sql`.\n   - Colonne ou table supprimée ou renommée : cherche son ancien nom dans le code et cite chaque fichier qui l'utilise encore.\n   - Documentation : `docs/schema.md` décrit le nouvel état.\n4. Relis la ligne en cause avant d'écrire chaque remarque.\n\nRéussite : la migration peut passer sur une base déjà remplie sans perdre de données ni casser le code actuel, ou tu as nommé la ligne qui l'empêche. Chaque point de l'étape 3 a une réponse.\n\nLimites :\n- Ne modifie aucun fichier.\n- Ne propose pas de changer une migration déjà fusionnée : propose une nouvelle migration.\n- Si un point ne peut pas être vérifié en lisant les fichiers (taille d'une table, durée d'un verrou), écris « à vérifier » et dis comment.\n\nFormat de sortie :\nVerdict : à fusionner, à corriger ou à vérifier.\nPuis une ligne par remarque : fichier:ligne, problème, conséquence, correction proposée.\nSans remarque, écris la liste des points vérifiés.",
   "sources": ["db/migrations", "docs/schema.md"],
   "commandes": [],
   "essai": { "etat": "non_fait" }

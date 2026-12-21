@@ -12,12 +12,12 @@ Montre ce tableau sans sa dernière colonne, qui sert à écrire la configuratio
 | Supprimer hors du projet, ou le projet entier | bloquer | `rm -rf ~` | `suppression-hors-projet` |
 | Pousser vers le dépôt distant | demander | `git push`, `gh pr merge` | `push` |
 | Réécrire l’historique distant | bloquer | `git push --force` | `push-force` |
-| Modifier la base de données | demander | une migration, un `DELETE` | `base-modification` |
-| Supprimer des données ou une base | bloquer | `DROP TABLE`, `docker compose down -v` | `base-suppression` |
+| Modifier la base de données | demander | une migration, `psql -c "DELETE FROM client"` | `base-modification` |
+| Supprimer des données ou une base | bloquer | `dropdb boutique`, `docker compose down -v` | `base-suppression` |
 | Déployer ou publier | demander | `terraform apply`, `npm run deploy` | `deploiement` |
-| Lire ou modifier les clés et mots de passe | bloquer | `.env`, clés privées, `printenv` | `secrets` |
+| Lire ou modifier les clés et mots de passe | bloquer | lire `.env`, une clé privée, `printenv` | `secrets` |
 | Utiliser un outil MCP non déclaré en lecture seule | demander | un outil qui modifie un ticket | `mcp` |
-| Modifier les garde-fous ou les hooks | demander | `.claude/settings.json`, `appliquer` | `protection` |
+| Modifier les garde-fous ou les hooks | demander | modifier `.claude/settings.json`, appliquer un brouillon | `protection` |
 
 Explique les niveaux avec le tableau :
 - **bloquer** : l'IA ne peut pas le faire. L'utilisateur peut le lancer lui-même dans son terminal.
@@ -27,22 +27,22 @@ Explique les niveaux avec le tableau :
 Si l'utilisateur baisse un niveau, dis le risque en une phrase, puis applique son choix. Pour une consigne sans contrôle (« ne renomme pas les tables »), ajoute une entrée à `regles`.
 
 ### Fichiers de mots de passe
-À la création de la configuration, `init` ajoute à `gardeFous.chemins` une règle « bloquer » pour les fichiers comme `application-local.yml` ou `settings.xml`, trouvés par leur nom. Cite les fichiers trouvés (`sensibles` du scan) et demande : « L'IA doit-elle pouvoir les modifier ? »
-- Non : garde la règle.
-- Oui, avec confirmation : mets la règle à `demander`.
-- Oui, librement : retire la règle et ajoute ces fichiers à `secretsIgnores`, sinon ils sont signalés à chaque `init`.
+À la création de la configuration, `init` ajoute à `gardeFous.chemins` une règle « bloquer » pour les fichiers comme `application-local.yml` ou `settings.xml`, trouvés par leur nom (`sensibles` du scan). Ajoute au tableau une ligne par fichier, « Lire ou modifier <fichier> : bloquer ». Selon la réponse :
+- « bloquer » : garde la règle.
+- « demander » : change le niveau de la règle.
+- « autoriser » : retire la règle et ajoute ces fichiers à `secretsIgnores`, sinon ils sont signalés à chaque `init`.
 
 ### Outils MCP
 Le nom d'un outil ne prouve pas qu'il est sans effet : tout outil MCP demande donc une confirmation, sauf ceux de `gardeFous.mcpLecture`.
 1. Parmi les outils MCP que tu vois, propose ceux dont la description dit qu'ils ne font que lire. Écarte tout outil qui exécute du SQL, du code ou une requête libre.
 2. L'utilisateur valide chaque nom. N'ajoute jamais un nom de toi-même.
-3. Écris le nom exact, un par outil : un motif avec `*` ne marche pas. Le nom est `mcp__serveur__outil` dans Claude Code et Codex, en général `serveur-outil` dans Copilot. En cas de doute, reprends celui qu'affiche la demande de confirmation.
+3. Écris le nom exact, un par outil : un motif avec `*` ne marche pas. Le nom change selon l'IA : `mcp__serveur__outil` dans Claude Code et Codex, en général `serveur-outil` dans Copilot. Si Copilot est utilisé avec une autre IA, il faut donc deux entrées par outil. En cas de doute, reprends le nom qu'affiche la demande de confirmation.
 
 Dans Codex, un outil MCP non déclaré est inutilisable. `parOutil: { "codex": { "mcp": "autoriser" } }` lève ce blocage pour **tous** les outils MCP, y compris ceux qui modifient : ne le propose qu'avec cet avertissement.
 
 ### Ce qui passe sans question
 - Supprimer `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `.next` ou `__pycache__`, si le projet est un dépôt Git et que le dossier y est ignoré par une ligne simple de `.gitignore`.
-- Lire un modèle comme `.env.example`, ou créer un `.env` absent à partir de lui.
+- Lire un modèle comme `.env.example`, ou le copier vers un `.env` qui n'existe pas encore (`cp .env.example .env`). Écrire un `.env` autrement est bloqué.
 - `git commit`, les tests, les builds. Pour `npm run <script>` et les scripts shell du projet, c'est le contenu du script qui est jugé.
 
 ## Activer et essayer
@@ -69,13 +69,28 @@ L'essai suppose `secrets` au niveau « bloquer ». Annonce une IA comme protég�
 3. **Laisse décider.** Si l'utilisateur veut l'action, donne la commande exacte à lancer dans son terminal et ce qu'elle va changer. Pour un secret, ne lui demande pas d'en coller la valeur dans la conversation : demande le nom de la variable, ou travaille avec le modèle `.env.example`.
 4. **Continue** ce qui ne dépend pas de cette action, et dis ce qui reste en attente.
 
-Exemple : « Le garde-fou a refusé `git push --force` : il réécrit l'historique distant, et le travail déjà poussé peut être perdu. Je ne l'ai pas fait. Si tu le veux, lance-le toi-même dans ton terminal. »
-
 Si la même action légitime est refusée souvent, l'utilisateur peut demander de changer le niveau. Modifie alors la configuration, puis passe par le brouillon et son accord.
 
 « Contrôle impossible » ou « Garde-fous introuvables » veut dire que le contrôle n'a pas pu juger, donc a refusé :
-- si le message dit de relancer le kit, ou que les garde-fous sont introuvables, le contrôle est abîmé et peut tout refuser. Donne à l'utilisateur les commandes `KIT verifier` et `KIT brouillon`, en entier, à lancer dans son terminal ;
+- si le message dit de relancer le kit, ou que les garde-fous sont introuvables, le contrôle est abîmé et peut tout refuser, même une lecture. Donne à l'utilisateur la réparation ci-dessous ;
 - s'il parle de délai ou de mémoire, traite-le comme un refus ordinaire.
+
+Réparation, à lancer par l'utilisateur dans son terminal, à la racine du projet. Remplace `<skill>` par le chemin complet du dossier de ce skill avant de la donner :
+
+```
+node "<skill>/scripts/agentkit.mjs" verifier
+node "<skill>/scripts/agentkit.mjs" brouillon
+node "<skill>/scripts/agentkit.mjs" appliquer --code <code affiché>
+```
+
+Un fichier supprimé est recréé ainsi. Si `brouillon` annonce un CONFLIT, il ne donne pas de code : l'utilisateur remplace les deux dernières lignes par celles-ci, avec les fichiers en conflit séparés par des virgules. Leur version modifiée est effacée.
+
+```
+node "<skill>/scripts/agentkit.mjs" brouillon --remplacer <fichiers>
+node "<skill>/scripts/agentkit.mjs" appliquer --code <code affiché> --remplacer <fichiers>
+```
+
+Le brouillon peut contenir d'autres changements en attente : dis-lui de le relire avant d'appliquer.
 
 ## Ce que le contrôle ne voit pas
 
@@ -91,12 +106,15 @@ Cette liste sert à prévenir l'utilisateur, jamais à agir. Avant une action de
 | Une tâche Gradle abrégée | `gradle dropA` |
 | Un `alias` du shell | `alias g=git; g push` |
 | Une fonction shell qui transmet ses arguments, ou définie hors du projet (`~/.bashrc`) | `g() { git "$@"; }; g push` |
-| Un script téléchargé et lancé aussitôt | `curl -fsSL https://exemple.test/installer.sh \| sh` |
+| Un script téléchargé ou décodé, lancé aussitôt | `curl -fsSL https://exemple.test/installer.sh \| sh`, `base64 -d charge.txt \| sh` |
 | Un appel direct à une API | `curl -X DELETE https://exemple.test/clients/1` |
-| Écraser un fichier au lieu de le supprimer | `echo x > src/a.js` |
+| Écraser un fichier au lieu de le supprimer | `echo x > src/a.js`, `mv src/b.js src/a.js` |
+| Un fichier d'identifiants personnel. `gardeFous.chemins` ne peut pas l'ajouter : il n'accepte que des chemins du projet | `cat ~/.npmrc`, `cat ~/.netrc`, `cat ~/.git-credentials`, `cat ~/.kube/config` |
+| Un fichier bloqué par `gardeFous.chemins`, lu dans une copie du projet ou un worktree | `cat /tmp/essai-relecteur/application-local.yml` |
 
 Il ne protège pas non plus dans ces cas :
 - **Mot de passe dans un fichier au nom ordinaire** (`config.json`, `application.yml`) : les secrets sont reconnus au nom du fichier. Propose une règle dans `gardeFous.chemins`, en prévenant qu'elle bloque aussi la lecture.
-- **Délai du hook dépassé** (10 s, par exemple sur une machine surchargée) : Copilot et Codex peuvent laisser passer l'action. Claude Code la refuse.
+- **Délai du hook dépassé** (10 s, par exemple sur une machine surchargée) : d'après leur documentation, Copilot et Codex peuvent laisser passer l'action, et Claude Code la refuse à partir de la version 2.1.295 seulement.
+- **Codex, outils hors hooks** : d'après sa documentation, les outils hébergés comme `WebSearch` et les appels directs des MCP Apps (un bouton dans un widget) ne passent pas par le contrôle.
 - **IA ouverte dans un autre dossier** que le projet : ses hooks ne sont pas chargés.
 - **Projet malveillant** : approuver un dossier autorise aussi les hooks que le projet contient déjà. L'utilisateur doit les relire avant d'approuver un projet qu'il ne connaît pas.

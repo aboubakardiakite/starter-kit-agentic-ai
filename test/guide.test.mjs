@@ -6,10 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { init, planifier, brouillon, appliquer, chargerConfig } from '../skill/scripts/agentkit.mjs';
+import { init, planifier, brouillon, appliquer, chargerConfig, nouvelAgent } from '../skill/scripts/agentkit.mjs';
 import { essai } from '../skill/scripts/agents.mjs';
 import { politiqueActive } from '../skill/scripts/politique.mjs';
 import { FAMILLES, decider } from '../skill/scripts/garde/regles.mjs';
+import { dossierRegenerable } from '../skill/scripts/garde/chemins.mjs';
 
 const SKILL = fileURLToPath(new URL('../skill/', import.meta.url));
 const TOUS = ['claude', 'copilot', 'codex'];
@@ -50,7 +51,7 @@ test('chaque commande KIT citée, et chacune de ses options, existe dans l’aid
   const connues = new Set([...aide.matchAll(/^ {2}([a-z][a-z-]*)/gm)].map((m) => m[1]));
   const options = new Set(aide.match(/--[a-z-]+/g));
   let vues = 0;
-  for (const d of DOCS) for (const [, commande, suite] of doc(d).matchAll(/\bKIT ([a-z][a-z-]*)([^`\n]*)/g)) {
+  for (const d of DOCS) for (const [, commande, suite] of doc(d).matchAll(/(?:\bKIT|agentkit\.mjs"?) ([a-z][a-z-]*)([^`\n]*)/g)) {
     vues += 1;
     assert.ok(connues.has(commande), `${d} : KIT ${commande}`);
     for (const option of suite.match(/--[a-z-]+/g) ?? []) assert.ok(options.has(option), `${d} : KIT ${commande} ${option}`);
@@ -92,15 +93,71 @@ test('le tableau des garde-fous est celui que le kit propose', () => {
   assert.deepEqual(lignes.map(([titre, niveau, , cle]) => [titre, niveau, enCode(cle)]), FAMILLES.map((f) => [f.titre, f.defaut, f.id]));
 });
 
-test('ce que le contrôle ne voit pas passe vraiment, et ses voisins directs non', () => {
-  const r = projet({ 'package.json': '{}', '.env': 'CLE=faux', Makefile: 'clean:\n\trm -rf src\n', 'outils/nettoyer.py': 'x', 'src/a.js': 'x', 'pom.xml': '<project/>', '.mvn/maven.config': 'flyway:clean' });
+// Un projet équipé où juger les commandes données en exemple. Rien n'est exécuté.
+function creerJuge() {
+  const r = projet({ 'package.json': '{"scripts":{"deploy":"firebase deploy"}}', '.env': 'CLE=faux', 'application-local.yml': 'x: faux', Makefile: 'clean:\n\trm -rf src\n', 'outils/nettoyer.py': 'x', 'src/a.js': 'x', 'pom.xml': '<project/>', '.mvn/maven.config': 'flyway:clean' });
   init(r, TOUS);
   const politique = politiqueActive(chargerConfig(r));
-  const juger = (texte) => decider({ type: 'commande', texte }, politique, r, 'claude').niveau;
-  const exemples = lignesTableau(partie(doc('references/garde-fous.md'), 'Ce que le contrôle ne voit pas')).map(([, exemple]) => enCode(exemple));
-  assert.ok(exemples.length >= 6);
-  for (const e of exemples) assert.equal(juger(e), 'autoriser', e);
-  for (const e of ['rm -rf src', 'mvn flyway:clean', 'cat .env', 'git push']) assert.notEqual(juger(e), 'autoriser', e);
+  return (exemple) => decider(exemple.startsWith('.') ? { type: 'ecrire', chemin: exemple } : { type: 'commande', texte: exemple }, politique, r, 'claude');
+}
+
+test('chaque exemple du tableau des garde-fous relève de sa famille, à son niveau', () => {
+  const juger = creerJuge(); let vus = 0;
+  for (const [, niveau, exemples, cle] of lignesTableau(partie(doc('references/garde-fous.md'), 'Proposer les niveaux'))) {
+    for (const [, e] of exemples.matchAll(/`([^`]+)`/g)) { vus += 1; const d = juger(e); assert.deepEqual([d.famille, d.niveau], [enCode(cle), niveau], e); }
+  }
+  assert.ok(vus >= 12);
+});
+
+test('ce que le contrôle ne voit pas passe vraiment, et ses voisins directs non', () => {
+  const juger = creerJuge();
+  const exemples = lignesTableau(partie(doc('references/garde-fous.md'), 'Ce que le contrôle ne voit pas')).flatMap(([, exemple]) => [...exemple.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  assert.ok(exemples.length >= 10);
+  for (const e of exemples) assert.equal(juger(e).niveau, 'autoriser', e);
+  for (const e of ['rm -rf src', 'mvn flyway:clean', 'cat .env', 'cat application-local.yml', 'git push']) assert.notEqual(juger(e).niveau, 'autoriser', e);
+});
+
+test('l’essai d’activation est refusé par le contrôle, avec le texte annoncé', () => {
+  const texte = partie(doc('references/garde-fous.md'), 'Activer et essayer');
+  const { niveau, raison } = creerJuge()(/Lance `([^`]+)`/.exec(texte)[1]);
+  assert.equal(niveau, 'bloquer');
+  assert.ok(raison.includes(/refus avec le texte « ([^»]+) »/.exec(texte)[1]), raison);
+});
+
+test('les dossiers supprimables sans question sont ceux du code', () => {
+  const ligne = doc('references/garde-fous.md').split('\n').find((l) => l.startsWith('- Supprimer `'));
+  const cites = [...ligne.split(',').slice(0, -1).join(',').matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort();
+  for (const d of cites) assert.equal(dossierRegenerable(d), d);
+  const source = fs.readFileSync(path.join(SKILL, 'scripts/garde/chemins.mjs'), 'utf8');
+  const connus = [.../REGENERABLES = new Set\(\[([^\]]+)\]/.exec(source)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
+  assert.deepEqual(cites, connus);
+});
+
+test('les règles qui protègent l’utilisateur sont dans les textes', () => {
+  const regle = (nom) => partie(doc('SKILL.md'), 'Règles permanentes').split('\n').find((l) => l.startsWith(`- **${nom}.**`)) ?? '';
+  assert.match(regle('Accord'), /`KIT appliquer`.*après.*brouillon/);
+  assert.match(regle('Refus'), /arrête.*autre.*references\/garde-fous\.md/);
+  assert.match(regle('Protection'), /(jamais|avant).*approuv/);
+  const refus = partie(doc('references/garde-fous.md'), 'Après un refus');
+  for (const attendu of [/^1\. .*[Aa]rrête/m, /^2\. .*[Ee]xplique/m, /^3\. .*[^]*terminal/m]) assert.match(refus, attendu);
+});
+
+test('un essai refusé reste non_fait et n’empêche pas de créer l’agent', () => {
+  const dans = doc('SKILL.md').split('\n').filter((l) => /refuser/.test(l) && /essai/.test(l));
+  assert.equal(dans.length, 1); assert.match(dans[0], /`non_fait`/); assert.doesNotMatch(dans[0], /reussi/);
+  const refuse = doc('references/agents.md').split('\n').find((l) => l.startsWith('**Refusé**'));
+  assert.match(refuse, /ne lance pas `KIT essai`/); assert.doesNotMatch(refuse, /reussi/);
+  const r = projet({ 'package.json': '{}' }); init(r, TOUS);
+  nouvelAgent(r, 'relecteur', { description: 'Relit', instructions: 'Lis le code.' });
+  assert.equal(planifier(r).agents.etats.relecteur.etat, 'non_fait');
+  assert.ok(appliquer(r, planifier(r).code).includes('.claude/agents/relecteur.md'));
+});
+
+test('l’agent donné en exemple a toutes les parties demandées', () => {
+  const texte = doc('references/agents.md'); const [{ instructions }] = blocsJson(texte);
+  const parties = [...partie(texte, '3. Rédiger').matchAll(/^- \*\*([^*]+)\*\* :/gm)].map((m) => m[1]);
+  assert.ok(parties.includes('Réussite'));
+  for (const p of parties) assert.match(instructions, new RegExp(`^${p} :`, 'm'), p);
 });
 
 test('les exemples de config.md sont acceptés tels quels', () => {
