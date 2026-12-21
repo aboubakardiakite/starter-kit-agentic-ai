@@ -43,6 +43,14 @@
   "nom": "relecteur-migrations",
   "description": "Relit les migrations SQL avant une fusion.",
   "acces": "lecture",
-  "instructions": "Rôle, étapes, limites et format de sortie."
+  "instructions": "Rôle, étapes, limites et format de sortie.",
+  "sources": ["db/migrations", "docs/schema.md"],
+  "commandes": ["test"],
+  "essai": { "etat": "non_fait" }
 }
 ```
+
+- `sources` : fichiers ou dossiers ordinaires du projet, relatifs, sans motif ni secret. Vide ou absent : une alerte.
+- `commandes` : noms de commandes de la configuration, au statut `valide`. Un accès `complet` est nécessaire pour les lancer.
+- `essai` : écrit par `essai <nom> --etat reussi|echoue --resume "…"`, avec l'empreinte de ce que l'agent reçoit (définition et texte des commandes citées). Ne pas l'écrire à la main. Déclaration de l'IA, pas preuve ; `echoue` bloque `appliquer`.
+- Un chemin entre accents graves dans `instructions` doit exister dans le projet ; un chemin à créer s'écrit sans accents graves. Aucune autre clé n'est admise.

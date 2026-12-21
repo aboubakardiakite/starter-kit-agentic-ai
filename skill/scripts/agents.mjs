@@ -4,13 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Erreur } from './erreur.mjs';
 import { cible, ecrire, joli, lireJson, sha } from './fichiers.mjs';
-import { nomSecret, relatif } from './garde/chemins.mjs';
+import { dossierRegenerable, nomSecret, relatif } from './garde/chemins.mjs';
 import { visible } from './garde/affichage.mjs';
 
 export const AGENTS = '.agentkit/agents';
 export const ACCES = ['lecture', 'edition', 'complet'];
 export const ETATS = ['reussi', 'echoue', 'non_fait'];
 const NOM = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const CLES = ['nom', 'description', 'acces', 'instructions', 'sources', 'commandes', 'essai'];
+const CLES_ESSAI = ['etat', 'resume', 'empreinte'];
 const DEFINITION_MAX = 300_000; // octets
 const INSTRUCTIONS_MAX = 100_000; // caractères
 const SOURCES_MAX = 100;
@@ -18,8 +20,22 @@ const COMMANDES_MAX = 100;
 const CHEMIN_MAX = 500;
 const CHEMINS_CITES_MAX = 200;
 const RESUME_MAX = 500;
+const ENTREES_MAX = 50_000; // parcours du projet pour retrouver un chemin cité depuis un sous-dossier
+const PROFONDEUR_MAX = 30;
 
 const liste = (v) => (v === undefined ? [] : v);
+
+// Un nom de commande entre dans du Markdown : lettres, chiffres et _ . : / @ - seulement.
+export const nomCommandeValide = (n) => typeof n === 'string' && n.length > 0 && n.length <= 200 && /^[\p{L}\p{N}_.:/@-]+$/u.test(n);
+
+// Texte de projet en code Markdown, sur une ligne : le délimiteur est plus long que toute suite d'accents graves du texte.
+export function code(texte) {
+  const v = visible(String(texte)).replace(/[\n\t]+/g, ' ');
+  let max = 0; let n = 0;
+  for (const c of v) { n = c === '`' ? n + 1 : 0; if (n > max) max = n; }
+  const d = '`'.repeat(max + 1);
+  return v.startsWith('`') || v.endsWith('`') ? `${d} ${v} ${d}` : `${d}${v}${d}`;
+}
 
 export function chargerAgent(racine, f) {
   const rel = `${AGENTS}/${f}`;
@@ -27,6 +43,8 @@ export function chargerAgent(racine, f) {
   const a = lireJson(racine, rel);
   const ko = (m) => { throw new Erreur(`Agent ${f} : ${m}`); };
   if (a === null || typeof a !== 'object' || Array.isArray(a)) ko('une définition est un objet JSON');
+  const inconnues = Object.keys(a).filter((k) => !CLES.includes(k));
+  if (inconnues.length) ko(`clé inconnue : ${inconnues.slice(0, 5).join(', ')} (clés admises : ${CLES.join(', ')})`);
   if (!NOM.test(a.nom ?? '')) ko('nom invalide (minuscules, chiffres et tirets)');
   if (`${a.nom}.json` !== f) ko('le nom doit correspondre au fichier');
   if (typeof a.description !== 'string' || !a.description.trim()) ko('description manquante');
@@ -38,31 +56,52 @@ export function chargerAgent(racine, f) {
   if (a.essai !== undefined) {
     const e = a.essai;
     if (e === null || typeof e !== 'object' || Array.isArray(e) || !ETATS.includes(e.etat)) ko(`essai.etat doit valoir ${ETATS.join(', ')}`);
-    if ((e.resume !== undefined && (typeof e.resume !== 'string' || e.resume.length > RESUME_MAX)) || (e.empreinte !== undefined && typeof e.empreinte !== 'string')) ko(`essai.resume est un texte de ${RESUME_MAX} caractères au plus, essai.empreinte un texte`);
+    if (Object.keys(e).some((k) => !CLES_ESSAI.includes(k)) || CLES_ESSAI.slice(1).some((k) => e[k] !== undefined && (typeof e[k] !== 'string' || e[k].length > (k === 'resume' ? RESUME_MAX : 100)))) ko(`essai : seuls etat, resume (${RESUME_MAX} caractères au plus) et empreinte (texte) sont admis`);
   }
   return a;
 }
 
-export function chargerAgents(racine) {
+// Les définitions lisibles, et un message par définition qui ne l'est pas : une seule ne doit pas masquer les autres.
+export function chargerTous(racine) {
   const d = cible(racine, AGENTS);
-  if (!fs.existsSync(d)) return [];
-  return fs.readdirSync(d).filter((f) => f.endsWith('.json')).sort().map((f) => chargerAgent(racine, f));
+  if (!fs.existsSync(d)) return { agents: [], erreurs: [], casses: [] };
+  const agents = []; const erreurs = []; const casses = [];
+  for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.json')).sort()) {
+    try { agents.push(chargerAgent(racine, f)); } catch (e) {
+      erreurs.push(e instanceof Erreur ? (e.message.startsWith('Agent ') ? e.message : `Agent ${f} : ${e.message}`) : `Agent ${f} : illisible (${e.code ?? 'erreur'})`);
+      casses.push(f.slice(0, -5));
+    }
+  }
+  return { agents, erreurs, casses };
+}
+
+export function chargerAgents(racine) {
+  const { agents, erreurs } = chargerTous(racine);
+  if (erreurs.length) throw new Erreur(erreurs[0]);
+  return agents;
 }
 
 // --- Empreinte et état de l'essai ---
 
 const canonique = (v) => (Array.isArray(v) ? v.map(canonique) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonique(v[k])])) : v);
-// SHA-256 de la définition sans `essai`, indépendante de l'ordre des clés et de la mise en forme.
-export function empreinte(agent) {
+// SHA-256 de ce que l'agent reçoit : sa définition sans `essai`, plus le texte et le dossier de chaque commande citée.
+// Indépendante de l'ordre des clés et de la mise en forme.
+export function empreinte(agent, config) {
   const { essai: _essai, ...definition } = agent;
-  return sha(JSON.stringify(canonique(definition)));
+  const commandes = liste(agent.commandes).map((n) => {
+    const c = Object.hasOwn(config?.commandes ?? {}, n) ? config.commandes[n] : null;
+    return [n, c ? { commande: c.commande, dossier: c.dossier } : null];
+  });
+  return sha(JSON.stringify(canonique({ definition, commandes })));
 }
 
-// Un essai ne vaut que pour la définition essayée : une empreinte qui ne correspond plus le ramène à non_fait, même après un échec.
-export function etatEssai(agent) {
+// Un essai ne vaut que pour ce que l'agent reçoit : une empreinte différente le ramène à non_fait, même après un échec.
+// Sans empreinte, un échec bloque quand même ; une réussite ne prouve rien.
+export function etatEssai(agent, config) {
   const e = agent.essai;
   if (!e || e.etat === 'non_fait') return { etat: 'non_fait' };
-  if (e.empreinte !== empreinte(agent)) return { etat: 'non_fait', perime: true, declare: e.etat };
+  if (e.empreinte === undefined) return e.etat === 'echoue' ? { etat: 'echoue', resume: e.resume ?? '' } : { etat: 'non_fait', sansEmpreinte: true, declare: e.etat };
+  if (e.empreinte !== empreinte(agent, config)) return { etat: 'non_fait', perime: true, declare: e.etat };
   return { etat: e.etat, resume: e.resume ?? '' };
 }
 
@@ -71,15 +110,15 @@ const DECLARATION = { reussi: 'réussi', echoue: 'échoué' };
 export function lignesEssais(etats) {
   return Object.entries(etats).map(([nom, e]) => {
     if (e.perime) return `${nom} : Essai périmé, l'agent a changé depuis l'essai déclaré ${DECLARATION[e.declare]} : à refaire`;
+    if (e.sansEmpreinte) return `${nom} : Essai déclaré ${DECLARATION[e.declare]} sans empreinte : à refaire`;
     if (e.etat === 'non_fait') return `${nom} : Essai non fait`;
     return `${nom} : Essai déclaré ${DECLARATION[e.etat]} par l'IA : ${e.resume}`;
   });
 }
 
-// --- Chemins du projet ---
+// --- Sources : fichiers ou dossiers ordinaires du projet ---
 
 const estGlob = (t) => t.includes('*');
-const avecExtension = (s) => { const i = s.lastIndexOf('.'); return i > 0 && i < s.length - 1; };
 
 // Pourquoi `texte` n'est pas un fichier ou un dossier ordinaire du projet, ou null s'il en est un. Rien n'est ouvert.
 function probleme(racine, config, texte) {
@@ -107,38 +146,84 @@ function probleme(racine, config, texte) {
   return null;
 }
 
-// Ce qui, entre accents graves, désigne un chemin du projet, d'après une forme simple. Sans expression régulière qui puisse boucler.
-function chemin(racine, span) {
-  if (!span || span.length > CHEMIN_MAX || /\s/.test(span) || span.includes('://') || /[()\\]/.test(span)) return null;
+// --- Chemins cités entre accents graves dans les instructions ---
+
+const nfc = (s) => s.normalize('NFC');
+// Extension : 1 à 8 lettres ou chiffres, dont au moins une lettre.
+function avecExtension(s) {
+  const i = s.lastIndexOf('.'); if (i <= 0) return false;
+  const e = s.slice(i + 1);
+  return e.length >= 1 && e.length <= 8 && /^[A-Za-z0-9]+$/.test(e) && /[A-Za-z]/.test(e);
+}
+// `src/a.js:12`, `:12-20`, `:12:5`, `#L12`, `#L12-L20`.
+function sansLigne(texte) {
+  let t = texte;
+  const h = t.lastIndexOf('#');
+  if (h > 0 && /^L\d+(-L?\d+)?$/.test(t.slice(h + 1))) t = t.slice(0, h);
+  for (;;) {
+    const i = t.lastIndexOf(':');
+    if (i <= 0 || !/^\d+(-\d+)?$/.test(t.slice(i + 1))) break;
+    t = t.slice(0, i);
+  }
+  return t;
+}
+const JOKERS = new Set(['*', '<', '{', '[', '…']);
+
+// Le chemin que désigne un passage entre accents graves, ou null si ce n'en est pas un : { complet, fixe } (fixe : dossier avant le premier joker).
+function candidat(racine, span) {
+  if (!span || span.length > CHEMIN_MAX || /\s/.test(span) || span.includes('://') || /[()\\|]/.test(span)) return null;
   if (/^([@/~]|[A-Za-z]:)/.test(span)) return null;
-  let t = span;
-  const i = t.lastIndexOf(':');
-  if (i > 0 && i < t.length - 1 && /^\d+$/.test(t.slice(i + 1))) t = t.slice(0, i);
+  const t = nfc(sansLigne(span));
   if (!t.includes('/')) return null;
-  const segments = t.split('/').filter(Boolean);
-  if (!segments.length) return null;
-  const [premier] = segments; const dernier = segments.at(-1);
-  const existe = premier !== '..' && fs.lstatSync(path.join(racine, premier), { throwIfNoEntry: false }) !== undefined;
-  return existe || avecExtension(dernier) ? t : null;
+  const segments = t.split('/').filter((s) => s && s !== '.');
+  if (!segments.length || segments.includes('..')) return null; // hors du projet : pas contrôlé ici
+  if (dossierRegenerable(segments.join('/'))) return null; // régénérable : peut ne pas exister
+  const [premier] = segments;
+  const existe = !JOKERS.has(premier[0]) && fs.lstatSync(path.join(racine, premier), { throwIfNoEntry: false }) !== undefined;
+  if (!existe && !avecExtension(segments.at(-1))) return null;
+  let i = 0; while (i < t.length && !JOKERS.has(t[i])) i += 1;
+  const fixe = i === t.length ? t : t.slice(0, i).slice(0, t.slice(0, i).lastIndexOf('/') + 1);
+  return { complet: t, fixe: fixe.split('/').filter((s) => s && s !== '.').join('/') };
 }
 
-function cites(racine, texte) {
-  const trouves = new Map(); let i = 0;
-  for (;;) {
-    const d = texte.indexOf('`', i); if (d === -1) break;
-    const f = texte.indexOf('`', d + 1); if (f === -1) break;
-    i = f + 1;
-    const span = texte.slice(d + 1, f);
-    const t = chemin(racine, span);
-    if (t !== null) trouves.set(span, t);
-    if (trouves.size > CHEMINS_CITES_MAX) break;
+// Passages entre accents graves : les suites de même longueur s'apparient, un accent isolé ne désactive donc pas le contrôle.
+function passages(texte) {
+  const sortie = []; const ouverts = new Map(); let i = 0;
+  while (i < texte.length) {
+    if (texte[i] !== '`') { i += 1; continue; }
+    let f = i; while (texte[f] === '`') f += 1;
+    const n = f - i;
+    if (ouverts.has(n)) { sortie.push(texte.slice(ouverts.get(n), i)); ouverts.delete(n); } else ouverts.set(n, f);
+    i = f;
   }
-  return trouves;
+  return sortie;
+}
+
+// Tous les chemins du projet par suites de segments, pour retrouver `com/acme/X.java` cité depuis la racine d'un module. Noms seuls, aucun contenu.
+function indexer(racine) {
+  const suffixes = new Set(); let complet = true; let n = 0;
+  const pile = [''];
+  while (pile.length && complet) {
+    const rel = pile.pop();
+    let entrees;
+    try { entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true }); } catch { complet = false; break; }
+    for (const e of entrees) {
+      if (++n > ENTREES_MAX) { complet = false; break; }
+      if (e.name === '.git') continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      const segments = nfc(r).split('/');
+      for (let k = 0; k < segments.length; k += 1) suffixes.add(segments.slice(k).join('/'));
+      if (!e.isDirectory()) continue;
+      if (segments.length >= PROFONDEUR_MAX) { complet = false; continue; }
+      if (!dossierRegenerable(r)) pile.push(r);
+    }
+  }
+  return { suffixes, complet };
 }
 
 // --- Contrôles ---
 
-function controlerAgent(racine, config, a) {
+function controlerAgent(racine, config, a, contexte) {
   const erreurs = []; const alertes = [];
   const ko = (m) => erreurs.push(`Agent ${a.nom} : ${m}`);
   const sources = liste(a.sources); const commandes = liste(a.commandes);
@@ -156,19 +241,24 @@ function controlerAgent(racine, config, a) {
       const c = Object.hasOwn(config.commandes ?? {}, nom) ? config.commandes[nom] : null;
       if (!c) ko(`commande \`${nom}\` absente de la configuration`);
       else if (c.statut !== 'valide') ko(`commande \`${nom}\` pas validée dans la configuration (statut : ${c.statut})`);
+      else if (typeof c.commande !== 'string' || !c.commande.trim()) ko(`commande \`${nom}\` sans texte de commande dans la configuration`);
     }
+    if (commandes.length && a.acces !== 'complet') alertes.push(`Agent ${a.nom} : des commandes sont déclarées, mais l'accès ${a.acces} ne permet pas de les lancer : passer l'accès à complet, ou retirer les commandes`);
   }
   if (a.instructions.length > INSTRUCTIONS_MAX) ko(`instructions trop longues (${INSTRUCTIONS_MAX} caractères au maximum)`);
   else {
-    const vus = cites(racine, a.instructions);
+    const vus = new Map();
+    for (const span of passages(a.instructions)) { const c = candidat(racine, span); if (c) vus.set(span, c); if (vus.size > CHEMINS_CITES_MAX) break; }
     if (vus.size > CHEMINS_CITES_MAX) ko(`trop de chemins entre accents graves dans les instructions (${CHEMINS_CITES_MAX} au maximum)`);
     else {
-      for (const [span, t] of vus) {
-        // Un motif ne demande que son dossier fixe.
-        const avant = t.slice(0, t.indexOf('*'));
-        const fixe = estGlob(t) ? avant.slice(0, avant.lastIndexOf('/') + 1) || '.' : t;
-        const p = probleme(racine, config, fixe);
-        if (p) ko(`instructions : \`${span}\` ${estGlob(t) ? `(dossier \`${fixe}\`) ` : ''}${p}. Un chemin que l'agent doit créer s'écrit sans accents graves.`);
+      for (const [span, c] of vus) {
+        // Un chemin se retrouve depuis la racine, ou par la fin de son chemin ailleurs dans le projet. Un motif ne demande que son dossier fixe.
+        const cherche = c.fixe;
+        if (!cherche || fs.lstatSync(path.join(racine, cherche), { throwIfNoEntry: false })) continue;
+        contexte.index ??= indexer(racine);
+        if (contexte.index.suffixes.has(cherche)) continue;
+        if (!contexte.index.complet) alertes.push(`Agent ${a.nom} : instructions : \`${span}\` introuvable, mais le projet n'a pas été parcouru en entier`);
+        else ko(`instructions : \`${span}\` n'existe pas dans le projet. S'il doit être créé, ou si ce n'est pas un chemin, l'écrire sans accents graves.`);
       }
     }
   }
@@ -177,21 +267,26 @@ function controlerAgent(racine, config, a) {
 }
 
 // Tous les problèmes, de tous les agents, ensemble. bloquants : ce qui interdit appliquer sans empêcher de montrer le brouillon.
-export function controlerAgents(racine, config, agents) {
-  const erreurs = []; const alertes = []; const bloquants = []; const etats = {};
+// alertesEssai : celles que le brouillon dit déjà par l'état de l'essai.
+export function controlerAgents(racine, config, agents, chargement = []) {
+  const erreurs = [...chargement]; const alertes = []; const alertesEssai = []; const bloquants = []; const etats = {};
+  const contexte = {};
   for (const a of agents) {
-    const r = controlerAgent(racine, config, a);
+    const r = controlerAgent(racine, config, a, contexte);
     erreurs.push(...r.erreurs); alertes.push(...r.alertes);
-    const e = etatEssai(a); etats[a.nom] = e;
+    const e = etatEssai(a, config); etats[a.nom] = e;
+    let m = null;
     if (e.etat === 'echoue') bloquants.push(`Agent ${a.nom} : essai déclaré échoué par l'IA (${e.resume}). Corriger l'agent, puis refaire l'essai`);
-    else if (e.perime) alertes.push(`Agent ${a.nom} : essai périmé, l'agent a été modifié depuis l'essai déclaré ${DECLARATION[e.declare]}`);
-    else if (e.etat === 'non_fait') alertes.push(`Agent ${a.nom} : essai non fait`);
+    else if (e.perime) m = `Agent ${a.nom} : essai périmé, l'agent a été modifié depuis l'essai déclaré ${DECLARATION[e.declare]}`;
+    else if (e.sansEmpreinte) m = `Agent ${a.nom} : essai déclaré ${DECLARATION[e.declare]} sans empreinte, il ne prouve rien sur la définition actuelle`;
+    else if (e.etat === 'non_fait') m = `Agent ${a.nom} : essai non fait`;
+    if (m) { alertes.push(m); alertesEssai.push(m); }
   }
-  return { erreurs, alertes, bloquants, etats };
+  return { erreurs, alertes, alertesEssai, bloquants, etats, liste: agents };
 }
 
 export function exiger(liste, debut) {
-  if (liste.length) throw new Erreur(`${debut}\n${liste.map((l) => `- ${l}`).join('\n')}`);
+  if (liste.length) throw new Erreur(`${debut}\n${liste.map((l) => `- ${l.replaceAll('\n', '<U+000A>')}`).join('\n')}`);
 }
 
 // --- Essai ---
@@ -206,17 +301,15 @@ export function essai(racine, config, nom, { etat, resume }) {
   if (!fs.existsSync(cible(racine, rel))) throw new Erreur(`${rel} n'existe pas`);
   const a = chargerAgent(racine, `${nom}.json`);
   exiger(controlerAgents(racine, config, [a]).erreurs, 'Essai non enregistré : la définition de l\'agent a des problèmes.');
-  ecrire(cible(racine, rel), joli({ ...a, essai: { etat, resume: texte, empreinte: empreinte(a) } }));
+  ecrire(cible(racine, rel), joli({ ...a, essai: { etat, resume: texte, empreinte: empreinte(a, config) } }));
   return rel;
 }
 
 // --- Repères du projet, ajoutés aux instructions de chaque IA ---
 
-const code = (t) => { const v = visible(t).replaceAll('\n', ' '); return v.includes('`') ? `\`\` ${v} \`\`` : `\`${v}\``; };
-
 export function reperes(a, config) {
   const sources = liste(a.sources);
-  const commandes = liste(a.commandes).filter((n) => Object.hasOwn(config.commandes ?? {}, n) && config.commandes[n].statut === 'valide');
+  const commandes = liste(a.commandes).filter((n) => nomCommandeValide(n) && Object.hasOwn(config.commandes ?? {}, n) && config.commandes[n].statut === 'valide' && typeof config.commandes[n].commande === 'string');
   if (!sources.length && !commandes.length) return '';
   const l = ['## Repères du projet'];
   if (sources.length) l.push('', 'Sources :', ...sources.map((s) => `- ${code(s)}`));

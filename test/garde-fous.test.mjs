@@ -1103,8 +1103,10 @@ test('lien qui sort du projet, ou qui vise des secrets : refusé avant toute lec
     for (const commande of ['brouillon', 'verifier']) {
       const s = kit(r, commande);
       assert.equal(s.status, 1, `${rel} ${cible} ${sortie(s)}`);
-      assert.match(s.stderr, /^Erreur : .*(sort du projet|secrets).*supprimer ce lien soi-même/, `${rel} ${cible}`);
-      assert.ok(s.stderr.includes(rel), s.stderr); assert.ok(!sortie(s).includes(HORS), `${rel} ${cible} ${sortie(s)}`);
+      // Une définition d'agent illisible est un problème de cet agent, dit avec les autres : verifier garde ses preuves.
+      if (rel.endsWith('relecteur.json')) assert.match(sortie(s), /Agent relecteur\.json.*(sort du projet|secrets).*supprimer ce lien soi-même/s, `${rel} ${cible}`);
+      else assert.match(s.stderr, /^Erreur : .*(sort du projet|secrets).*supprimer ce lien soi-même/, `${rel} ${cible}`);
+      assert.ok(sortie(s).includes(rel), sortie(s)); assert.ok(!sortie(s).includes(HORS), `${rel} ${cible} ${sortie(s)}`);
     }
     fs.rmSync(voisin, { recursive: true, force: true });
   }

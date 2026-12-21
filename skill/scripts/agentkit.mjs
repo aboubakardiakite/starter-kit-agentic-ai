@@ -11,7 +11,7 @@ import { FAMILLES } from './garde/regles.mjs';
 import { Erreur } from './erreur.mjs';
 import { cible, ecrire, exigerUtf8, garderBom, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
 import { verifierPlan } from './verification.mjs';
-import { ACCES, AGENTS, chargerAgents, controlerAgents, essai, exiger, lignesEssais } from './agents.mjs';
+import { ACCES, AGENTS, chargerAgents, chargerTous, code, controlerAgents, essai, exiger, lignesEssais, nomCommandeValide } from './agents.mjs';
 import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
@@ -34,6 +34,11 @@ export function chargerConfig(racine) {
   verifierOutils(c.outils);
   const config = migrer({ description: '', commandes: {}, regles: [], ...c });
   controlerPolitique(config);
+  for (const [nom, v] of Object.entries(config.commandes)) {
+    if (v?.statut !== 'valide') continue;
+    if (!nomCommandeValide(nom)) throw new Erreur(`Nom de commande invalide : ${visible(JSON.stringify(nom))}. Lettres, chiffres et _ . : / @ - seulement.`);
+    if (typeof v.commande !== 'string' || !v.commande.trim()) throw new Erreur(`La commande ${nom} est validée sans texte de commande dans .agentkit/config.json.`);
+  }
   return config;
 }
 
@@ -78,7 +83,7 @@ function section(c) {
   const cmds = Object.entries(c.commandes).filter(([, v]) => v.statut === 'valide');
   if (cmds.length) {
     l.push('## Commandes', '');
-    for (const [nom, v] of cmds) l.push(`- ${nom} : \`${v.commande}\`${v.dossier && v.dossier !== '.' ? ` (depuis \`${v.dossier}\`)` : ''}`);
+    for (const [nom, v] of cmds) l.push(`- ${nom} : ${code(v.commande)}${v.dossier && v.dossier !== '.' ? ` (depuis ${code(v.dossier)})` : ''}`);
     l.push('');
   }
   const regles = c.regles.filter((r) => r.statut === 'valide');
@@ -132,7 +137,7 @@ const retirable = (rel) => rel === POLITIQUE || estControle(rel) || Object.value
 export function planifier(racine, remplacer = []) {
   refuserLiens(racine);
   const c = chargerConfig(racine);
-  const agents = chargerAgents(racine);
+  const { agents, erreurs: erreursAgents, casses } = chargerTous(racine);
   const manifeste = lireJson(racine, MANIFESTE, { fichiers: {} });
   const plan = [];
   const ajouter = (rel, contenu, entier) => {
@@ -170,12 +175,14 @@ export function planifier(racine, remplacer = []) {
   const poses = new Set(plan.map((p) => p.rel));
   for (const rel of Object.keys(manifeste.fichiers)) if (!poses.has(rel) && retirable(rel) && lire(racine, rel) !== null) ajouter(rel, null, true);
   const prevus = new Set(plan.map((p) => p.rel));
-  const orphelins = Object.keys(manifeste.fichiers).filter((f) => !prevus.has(f) && fs.existsSync(path.join(racine, f)));
+  // Un agent illisible a gardé ses fichiers générés : ce n'est pas à lui de les faire supprimer, l'erreur le dit.
+  const gardes = new Set(casses.filter((n) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(n)).flatMap((nom) => c.outils.map((o) => adapters[o].chemin({ nom }))));
+  const orphelins = Object.keys(manifeste.fichiers).filter((f) => !prevus.has(f) && !gardes.has(f) && fs.existsSync(path.join(racine, f)));
   const attente = [
     ...Object.entries(c.commandes).filter(([, v]) => v.statut === 'a_valider').map(([n, v]) => `commande ${n} : ${v.commande} (trouvé dans ${v.source})`),
     ...c.regles.filter((r) => r.statut === 'a_valider').map((r) => `règle : ${r.texte} (origine : ${r.origine ?? 'inconnue'})`),
   ];
-  const verdict = controlerAgents(racine, c, agents);
+  const verdict = controlerAgents(racine, c, agents, erreursAgents);
   const code = sha(JSON.stringify(plan.map((p) => [p.rel, p.avant, p.apres, p.etat]))).slice(0, 8);
   return { config: c, plan, orphelins, attente, code, manifeste, garde, agents: verdict, avertissements: garde.avertissements, lignes: bloc.split('\n').length };
 }
@@ -262,7 +269,7 @@ const direListe = (liste, debut) => { if (liste.length) dire(puces(liste, debut)
 function afficherBrouillon(racine, r) {
   if (r.attente.length) dire(`Pas encore validé, donc exclu :\n${puces(r.attente)}\n`);
   if (Object.keys(r.agents.etats).length) dire(`Agents :\n${puces(lignesEssais(r.agents.etats))}\n`);
-  direListe(r.agents.alertes, 'ALERTE ');
+  direListe(r.agents.alertes.filter((a) => !r.agents.alertesEssai.includes(a)), 'ALERTE ');
   const ch = r.plan.filter((p) => p.etat !== 'identique');
   if (!ch.length) { dire('Tout est à jour.'); return; }
   if (ch.some((p) => estGarde(p.rel))) {

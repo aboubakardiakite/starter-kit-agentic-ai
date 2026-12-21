@@ -27,7 +27,10 @@ export async function verifierPlan(racine, r) {
   for (const d of scan.illisibles) alertes.push(`Dossier illisible, non analysé : ${d}`);
   for (const f of scan.fichiersIA) if (f.ko > KO_MAX) alertes.push(`${f.chemin} pèse ${f.ko} Ko et peut être chargé à chaque session : à alléger`);
   for (const [nom, v] of Object.entries(r.config.commandes)) {
-    if (v.statut === 'valide' && v.source !== 'utilisateur' && !vus[nom]) erreurs.push(`commande ${nom} introuvable dans ${v.source}`);
+    if (v.statut === 'valide' && v.source !== 'utilisateur' && !vus[nom]) {
+      erreurs.push(`commande ${nom} introuvable dans ${v.source}`);
+      for (const a of r.agents.liste) if (a.commandes?.includes(nom)) erreurs.push(`Agent ${a.nom} : commande \`${nom}\` introuvable dans ${v.source}`);
+    }
   }
   erreurs.push(...r.agents.erreurs, ...r.agents.bloquants); alertes.push(...r.agents.alertes);
   const texte = lire(racine, 'AGENTS.md') ?? '';
