@@ -196,11 +196,11 @@ export function neFaitQueLire(nom, args) {
 const CONSULTE = parmi('cd pwd true false : exit sleep export set ps top htop df free uptime uname whoami id printenv journalctl last w who ss netstat lsof ping nproc lscpu lsblk md5sum sha256sum shasum zcat zgrep vmstat iostat for while');
 const CONSULTE_SOUS = [
   /^systemctl (status|is-active|is-enabled|is-failed|list-\S+|show|cat)\b/, /^service \S+ status$/, /^(docker|podman) (ps|logs|images|inspect|stats|top|version|info|port|diff|(image|container|volume|network) (ls|list|inspect))\b/, /^(docker compose|docker-compose) (ps|logs|config|ls|images|top|version)\b/,
-  /^kubectl (get|describe|logs|top|version|explain|api-resources|cluster-info|rollout (status|history))\b/, /^git (log|show|diff|status|blame|ls-files|grep|shortlog|rev-parse|describe|remote( -v)?$)/, /^(hostname|date)( [+-]\S+)?$/,
+  /^kubectl (get|describe|logs|top|version|explain|api-resources|cluster-info|rollout (status|history))\b/, /^git (log|show|diff|status|blame|ls-files|grep|shortlog|rev-parse|describe|remote( -v)?$)/, /^(hostname|date)( [+-]\S+)?$/, /^ip (a|addr|r|route|link)( show)?$/, /^npm (ls|list|outdated|view)\b/, /^pm2 (list|ls|status|logs|show|describe)\b/,
 ];
 const CURL_ECRIT = /^(-[a-zA-Z]*[XdFToOK]|--(request|data|form|upload|output|remote-name|json|config))/;
 export function consulte(nom, args) {
-  if (args.length === 1 && /^(--version|-v|-V|--help|version)$/.test(args[0])) return true;
+  if (args.length === 1 && /^(--?version|-v|-V|--help|version)$/.test(args[0])) return true;
   if (nom === 'git') return CONSULTE_SOUS.some((r) => r.test(['git', lireGit(args).sous, ...lireGit(args).reste].join(' ')));
   if (nom === 'curl') return !args.some((a) => CURL_ECRIT.test(a));
   if (/^[gm]?awk$/.test(nom)) return !/system|getline|[|>]/.test(args.join(' '));
