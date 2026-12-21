@@ -33,9 +33,9 @@ export function nomSecret(chemin) {
   return (NOM_SECRET.test(nom) && !NOM_MODELE.test(nom)) || CHEMIN_SECRET.test(c) || personnel(c);
 }
 
-// Dossier qui contient des clés, à ne pas lire ni copier en entier. « .aws » d'un projet ne porte souvent que des définitions de tâches.
+// Dossier qui contient des clés, à ne pas lire ni copier en entier. « .aws » ou « .kube » d'un projet ne porte souvent que des définitions de tâches.
 export function dossierSecret(chemin) {
-  const [, parent, nom] = /^(.*)\/\.(aws|ssh)(?:\/\*+)?$/i.exec(barres(chemin)) ?? [];
+  const [, parent, nom] = /^(.*)\/\.(aws|ssh|kube)(?:\/\*+)?$/i.exec(barres(chemin)) ?? [];
   return nom !== undefined && (nom.toLowerCase() === 'ssh' || estMaison(parent));
 }
 

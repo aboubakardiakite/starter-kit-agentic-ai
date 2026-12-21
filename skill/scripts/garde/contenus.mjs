@@ -2,7 +2,7 @@
 import { citePersonnel, nomModele } from './chemins.mjs';
 import { sansFichiersUtilises } from './java.mjs';
 import { developperAccolades } from './motifs.mjs';
-import { CLIENTS, INTERPRETES, finOptions, lireGit, parmi } from './programmes.mjs';
+import { CLIENTS, INTERPRETES, finOptions, lireGit, motsNuage, parmi } from './programmes.mjs';
 
 // Programmes qui affichent leurs arguments, ou ne regardent que les noms et les droits des fichiers.
 const SANS_CONTENU = parmi('echo printf write-output write-host export declare typeset local readonly unset set alias type which where man basename dirname ls dir tree stat test [ [[ realpath readlink du mkdir chmod chown exit return true false kill sleep ps : test-path get-childitem gci');
@@ -42,13 +42,14 @@ function morceaux(mot) {
 const citations = (code) => [...code.matchAll(/['"`]([^'"`\n]+)['"`]/g)].map((m) => m[1]);
 const estCode = (mot) => /['"`(]/.test(mot);
 
-// Points de départ de find, et présence d'un filtre autre que le type et la profondeur.
+// Points de départ de find, présence d'un filtre autre que le type et la profondeur, et noms cherchés (-name sans négation).
 export function lireFind(args) {
   const debut = finOptions(args, () => false);
   let fin = debut;
   while (fin < args.length && !/^[-!(]/.test(args[fin])) fin += 1;
   const explicites = args.slice(debut, fin);
-  return { explicites, departs: explicites.length ? explicites : ['.'], filtre: args.some((a) => /^-(i?name|i?path|i?wholename|i?regex|size|empty|newer\w*|[acm]time|[acm]min|perm|user|group)$/.test(a)) };
+  const noms = args.filter((a, i) => /^-i?name$/.test(args[i - 1]) && !/^(!|-not)$/.test(args[i - 2]));
+  return { explicites, departs: explicites.length ? explicites : ['.'], noms, filtre: args.some((a) => /^-(i?name|i?path|i?wholename|i?regex|size|empty|newer\w*|[acm]time|[acm]min|perm|user|group)$/.test(a)) };
 }
 
 function argumentsFind(args) {
@@ -170,15 +171,33 @@ export function variablesAffichees(nom, args) {
     .filter((m) => !/^:?\+/.test(m[4] ?? '')).map((m) => m[1] ?? m[2] ?? m[3]);
 }
 
-// Commandes dont la sortie est une clé.
+// Commandes dont la sortie est une clé : [programme et mots sans les options, options exigées]. Une option placée avant le service,
+// entre le verbe et la ressource ou à la fin ne change rien.
 const DONNE_UNE_CLE = [
-  /^gh auth token\b/, /^gh auth status .*(--show-token|-t)\b/, /^gcloud auth (application-default )?print-(access|identity)-token\b/, /^gcloud secrets versions access\b/, /^aws secretsmanager get-secret-value\b/, /^aws ssm get-parameters?\b.* --with-decryption\b/,
-  /^aws configure get \S*(secret|token)/, /^vault (kv get|read)\b/, /^(kubectl|oc) get secrets?\b.* (-o|--output)[ =]?(json|yaml|jsonpath|go-template|custom-columns|template)/, /^git credential fill\b/,
+  [/^gh auth token\b/], [/^gh auth status\b/, (a) => /^(--show-token|-t)(=|$)/.test(a)], [/^gcloud auth (application-default )?print-(access|identity)-token\b/], [/^gcloud secrets versions access\b/],
+  [/^aws secretsmanager get-secret-value\b/], [/^aws ssm get-parameters?\b/, (a) => /^--with-decryption(=true)?$/.test(a)], [/^aws configure get \S*(secret|token)/], [/^vault (kv get|read)\b/], [/^git credential fill\b/],
 ];
 const GLOBALES = /^(--?(profile|region|n|namespace|context|project|account|kubeconfig|address|C|c))$/;
+// kubectl get secret : le premier type demandé, ou un type/nom, avec une sortie qui montre les données.
+const KUBE_VALEUR = parmi('-n --namespace --context --kubeconfig --cluster --user -s --server -o --output -l --selector -L --label-columns --field-selector --sort-by --template -c --chunk-size --request-timeout --token --as --as-group --as-uid --certificate-authority --client-certificate --client-key --tls-server-name --cache-dir --log-file -v --v --vmodule --username --password --profile --profile-output --subresource --raw -f --filename -k --kustomize');
+const SECRET_KUBE = /^((\S+,)?secrets?(\.v1)?(,\S+)?(\/\S*)?)$/i;
+const SORTIE_DONNEES = /^(json|yaml|jsonpath|go-template|custom-columns|template)/;
+function sortieKube(args) {
+  return args.some((a, i) => {
+    const m = /^(-o|--output)(?:=(.*))?$/.exec(a) ?? /^-o(.+)$/.exec(a);
+    return m && SORTIE_DONNEES.test((m[1] === '-o' || m[1] === '--output' ? m[2] ?? args[i + 1] : m[1]) ?? '');
+  });
+}
+// Mots qui ne sont pas des options : sans leurs valeurs (prendValeur), ou toutes les options prises pour des drapeaux.
+const sansOptions = (args, prendValeur) => args.filter((a, i) => !/^-./.test(a) && !(prendValeur(args[i - 1] ?? '') && !(args[i - 1] ?? '').includes('=')));
 export function donneUneCle(nom, args) {
-  const mots = args.slice(finOptions(args, (a) => GLOBALES.test(a)));
-  return DONNE_UNE_CLE.some((r) => r.test([nom, ...mots].join(' ')));
+  if (nom === 'kubectl' || nom === 'oc') {
+    const mots = sansOptions(args, KUBE_VALEUR);
+    return mots[0] === 'get' && sortieKube(args) && (SECRET_KUBE.test(mots[1] ?? '') || mots.slice(1).some((m) => /^secrets?(\.v1)?\//i.test(m)));
+  }
+  const lectures = nom === 'git' ? [[lireGit(args).sous, ...lireGit(args).reste]]
+    : [/^(aws|gcloud|az)$/.test(nom) ? motsNuage(args) : sansOptions(args, (a) => GLOBALES.test(a)), sansOptions(args, () => false)];
+  return lectures.some((mots) => DONNE_UNE_CLE.some(([r, option]) => r.test([nom, ...mots].join(' ')) && (!option || args.some(option))));
 }
 
 // --- Programmes qui ne font que lire ou afficher ---

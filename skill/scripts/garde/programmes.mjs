@@ -95,8 +95,10 @@ const NUAGE_DRAPEAU = /^(--(quiet|no-\S+|yes|async|debug|verbose|only-show-error
 const NUAGE_LIT = /^(list|describe|get|head|show|ls|lookup|batch-get|tail|read|search|scan|query|filter|help|wait|validate|check|print|presign)(-|$)/;
 const NUAGE_CHANGE = /^(delete|terminate|update|create|put|modify|remove|destroy|deploy|redeploy|undeploy|set|unset|add|attach|detach|associate|disassociate|start|stop|restart|reboot|run-instances|run-task|scale|resize|promote|rollback|reset|restore|import|register|deregister|purge|enable|disable|invoke|publish|send|apply|patch|replace|move|migrate|submit|up|swap|batch-write|batch-delete|authorize|revoke|tag|untag|upload|rm|mv|cp|sync|execute|failover|cancel)(-|$)/;
 const NUAGE_LOCAL = /^(aws (configure|sso|eks update-kubeconfig)|gcloud (config|auth|components|init)|az (login|logout|account|config|configure|extension|upgrade))\b/;
+// Mots de aws, gcloud ou az qui ne sont ni des options ni leurs valeurs : service, verbe, ressource.
+export const motsNuage = (args) => args.filter((a, i) => !a.startsWith('-') && (!/^--?\w[^=]*$/.test(args[i - 1] ?? '') || NUAGE_DRAPEAU.test(args[i - 1])));
 function changeNuage(nom, args) {
-  const mots = args.filter((a, i) => !a.startsWith('-') && (!/^--?\w[^=]*$/.test(args[i - 1] ?? '') || NUAGE_DRAPEAU.test(args[i - 1])));
+  const mots = motsNuage(args);
   if (NUAGE_LOCAL.test([nom, ...mots].join(' '))) return false;
   const verbe = mots.slice(nom === 'aws' ? 1 : 0).find((m) => NUAGE_LIT.test(m) || NUAGE_CHANGE.test(m)); // aws : le premier mot est le service
   return verbe !== undefined && !NUAGE_LIT.test(verbe);

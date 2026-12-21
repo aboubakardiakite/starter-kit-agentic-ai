@@ -944,3 +944,26 @@ test('commandes qui affichent une clé, magasins de clés, branche et base suppr
   assert.deepEqual(['gh auth token', 'git branch -D x', 'heroku pg:reset'].map((c) => juger(c).famille), ['secrets', 'suppression', 'base-suppression']);
   assert.match(juger('git branch -D x').raison, /supprime une branche/);
 });
+
+const ecartsFamille = (niveau, famille, actions, options) => actions.map((a) => [a, juger(a, options)]).filter(([, d]) => d.niveau !== niveau || d.famille !== famille).map(([a, d]) => `${a} → ${d.niveau} (${d.famille}) au lieu de ${niveau} (${famille})`);
+// Même décision que la forme directe : [avec un lanceur ou des options déplacées, sans].
+
+test('clé lue avec des options placées n’importe où, dossier d’identifiants lu en entier', () => dansMaison(() => {
+  assert.deepEqual([
+    ...ecartsFamille('bloquer', 'secrets', [
+      'kubectl get -n prod secret db -o yaml', 'kubectl get -o yaml secret db', 'kubectl -n prod get secret db -o json', 'kubectl get secrets -A -o yaml', 'kubectl --context prod get secret/db -o jsonpath=\'{.data}\'',
+      'kubectl get -A secrets -o yaml', 'kubectl get --namespace=prod secret db -oyaml', 'kubectl get configmap,secret -n prod -o yaml', 'kubectl get pod/a secret/b -o json', 'kubectl get --chunk-size 10 secret -o yaml', 'oc get -n prod secret db -o yaml', 'kubectl get Secret db -o yaml',
+      'aws --output text secretsmanager get-secret-value --secret-id x', 'aws --profile p --region eu-west-1 secretsmanager get-secret-value --secret-id x', 'aws --region r ssm get-parameter --name n --with-decryption', 'aws --debug secretsmanager get-secret-value --secret-id x',
+      'aws --no-cli-pager --endpoint-url http://localhost:4566 secretsmanager get-secret-value --secret-id x', 'aws --region r ssm get-parameters-by-path --path /app --with-decryption', 'aws --profile p --output text configure get aws_secret_access_key',
+      'gcloud --project p secrets versions access latest --secret=x', 'gcloud --log-http secrets versions access latest --secret x', 'gcloud --project p auth print-access-token', 'gcloud --verbosity error auth application-default print-access-token',
+      'gh auth token --hostname exemple.fr', 'git -c credential.helper= credential fill', 'git -C . credential fill', 'vault kv get -mount=secret x', 'vault read -format=json secret/x',
+      'cp -r ~/.kube /tmp', 'tar czf x.tgz ~/.kube', 'zip -r x.zip ~/.kube', 'rsync -a ~/.kube/ copie/', 'grep -r token ~/.kube', 'find ~/.aws -type f -exec cat {} +', 'find ~/.ssh -name \'id_*\' -exec cat {} \\;', 'find ~/.kube -exec grep -l token {} +', 'find ~/.aws -exec cat {} \\;',
+    ]),
+    ...ecarts('autoriser', [
+      'kubectl get pods -n prod -o yaml', 'kubectl get secrets', 'kubectl get -n prod secrets', 'kubectl get secrets -A', 'kubectl get configmap x -o yaml', 'kubectl describe secret db', 'kubectl -n prod describe secret db', 'kubectl get secret db -o name', 'kubectl get -n secret pods -o yaml', 'kubectl get secret -o wide',
+      'aws --profile p s3 ls', 'aws --output json sts get-caller-identity', 'aws --region r ssm get-parameter --name n', 'aws --profile p secretsmanager list-secrets', 'gcloud --project p secrets list', 'git -C . config --get user.name',
+      'ls ~/.kube', 'ls -la ~/.kube', 'chmod 700 ~/.kube', 'kubectl --kubeconfig ~/.kube/config get pods', 'docker run -v ~/.kube:/root/.kube bitnami/kubectl get pods', 'cp -r .kube /tmp/x', 'cat .kube/README.md',
+      'find ~/.ssh -name \'*.pub\' -exec cat {} \\;', 'find ~/.ssh -type f -exec ls -l {} +', 'find ~/.ssh -type f -exec chmod 600 {} \\;', 'find src -name \'*.js\' -exec cat {} +', 'find . -type f -exec wc -l {} +',
+    ]),
+  ], []);
+}));

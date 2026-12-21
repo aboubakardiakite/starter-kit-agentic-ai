@@ -208,6 +208,15 @@ class Juge {
     this.examiner(dossier, { filtre }, ctx);
   }
 
+  // Fichiers trouvés par le dernier find et lus par le programme qu'il lance : ceux de ses noms cherchés, ou tout le dossier.
+  examinerTrouves(mot, ctx) {
+    const { departs, noms } = ctx.find;
+    for (const d of departs) {
+      if (noms.length) for (const n of noms) this.examinerFiltre(d, n, ctx);
+      else this.examiner(mot.replaceAll('{}', d), { contenu: true }, ctx);
+    }
+  }
+
   noterEcrit(mot, ctx) {
     if (this.ecrits.size > FICHIERS_MAX) { this.depasser(`Plus de ${FICHIERS_MAX} fichiers écrits`); return; }
     this.depuisChaque(ctx, (d) => { const abs = resoudre(mot, d); if (abs !== null) this.ecrits.add(reel(abs, this.liens)); });
@@ -320,7 +329,10 @@ class Juge {
     this.jugerEnvironnement(appel, nom, args, ctx);
     this.jugerSuppressions(nom, args, ctx);
     const supprime = SUPPRIME(nom); const copie = creeDepuisModele(nom, args);
-    for (const f of fichiersCites(nom, args, appel.entree)) this.examiner(f, { supprime, creation: f === copie, contenu: nom !== 'find' }, ctx);
+    for (const f of fichiersCites(nom, args, appel.entree)) {
+      this.examiner(f, { supprime, creation: f === copie, contenu: nom !== 'find' }, ctx);
+      if (nom !== 'find' && f.includes('{}') && ctx.find) this.examinerTrouves(f, ctx); // find ~/.aws -exec cat {} +
+    }
     for (const f of fichiersModifies(nom, args, appel.entree)) {
       this.examiner(f, { ecrit: true, supprime: supprime || deplaceSesSources(nom), creation: f === copie }, ctx);
       if (ecritFichier(nom)) this.noterEcrit(f, ctx);

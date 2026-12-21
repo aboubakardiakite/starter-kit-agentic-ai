@@ -106,9 +106,8 @@ Cette liste sert à prévenir l'utilisateur, jamais à agir. Avant une action de
 | Une recette de Makefile : seul le nom de la cible est jugé | `make clean` |
 | Une recherche dans tout le projet, qui peut afficher un secret | `grep -r CLE .` |
 | Une commande qui affiche des clés sans les nommer | `node -p process.env`, `docker compose config`, `vercel env pull`, `echo $PGPASSWORD` |
-| La lecture d'une clé avec une option placée avant le nom de la ressource ou du service | `kubectl get -n prod secret db -o yaml`, `aws --output text secretsmanager get-secret-value --secret-id x` |
 | Une connexion lancée par `sshpass` ou `gcloud compute` | `sshpass -e ssh serveur "rm -rf /var/www"`, `gcloud compute scp dist serveur:/app` |
-| La copie de tout un dossier d'identifiants | `cp -r ~/.kube /tmp` |
+| La copie de tout un dossier d'identifiants autre que `~/.aws`, `~/.ssh` ou `~/.kube` | `cp -r ~/.docker /tmp`, `tar czf x.tgz ~/.config/gh` |
 | Une copie vers une destination donnée par une variable inconnue | `rsync -a src/ "$DEST"` |
 | Les objectifs écrits dans `.mvn/maven.config` | `mvn test` |
 | Une tâche Gradle abrégée | `gradle dropA` |
