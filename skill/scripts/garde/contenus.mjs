@@ -1,5 +1,5 @@
 // Quels arguments d'un programme désignent des fichiers, et lesquels il peut modifier. Aucun accès disque.
-import { nomModele } from './chemins.mjs';
+import { citePersonnel, nomModele } from './chemins.mjs';
 import { sansFichiersUtilises } from './java.mjs';
 import { developperAccolades } from './motifs.mjs';
 import { INTERPRETES, finOptions, lireGit, parmi } from './programmes.mjs';
@@ -17,7 +17,7 @@ const FILTRES = {
 };
 const SCRIPT_DONNE = /^(-e|-f|--regexp|--file|--expression|--from-file)(=|$)|^-[a-zA-Z]*[ef]$/;
 // Options dont la valeur est une exclusion, ou un fichier chargé sans être montré ; pour git et gh, aussi un texte.
-const OPTION_NEUTRE = /^--(env-file(-if-exists)?|[\w-]*(exclude|ignore)[\w-]*)$/;
+const OPTION_NEUTRE = /^--(env-file(-if-exists)?|kubeconfig|userconfig|netrc-file|[\w-]*(exclude|ignore)[\w-]*)$/;
 const OPTION_TEXTE = /^--(message|title|body|notes|subject|author|grep|format|pretty|trailer)$/;
 const FORGES = /^(git|gh|glab)$/;
 const optionNeutre = (nom, option) => OPTION_NEUTRE.test(option) || (FORGES.test(nom) && OPTION_TEXTE.test(option));
@@ -61,10 +61,20 @@ function argumentsFind(args) {
 const RSYNC_COMMANDE = /^(-[a-zA-Z]*e|--rsh)$/;
 export const commandeRsync = (args) => args.find((a) => a.startsWith('--rsh='))?.slice(6) ?? args.find((_, i) => RSYNC_COMMANDE.test(args[i - 1] ?? ''));
 
+// Un fichier d'identifiants personnel donné à un conteneur sert à l'outil qu'il contient : docker run -v ~/.npmrc:/root/.npmrc node npm ci
+const MONTAGE = /^(-v|--(volume|mount|secret))$/;
+// S'il y change de nom, il compte : docker run -v ~/.npmrc:/x alpine cat /x
+function sansPersonnels(valeur) {
+  const parts = valeur.split(/([:,=])/); const cible = parts.filter((m) => /[\\/]/.test(m)).at(-1);
+  return cible && citePersonnel(cible) ? parts.filter((m) => !citePersonnel(m)).join('') : valeur;
+}
+const sansMontages = (args) => args.map((a, i) => (MONTAGE.test(args[i - 1] ?? '') || MONTAGE.test(a.split('=', 1)[0]) ? sansPersonnels(a) : a));
+
 // Retire les valeurs utilisées sans être affichées : clé d'identité de ssh, réglages de Maven, commande de rsync (jugée à part).
 function sansValeursNeutres(nom, args) {
   if (/^(ssh|scp|sftp)$/.test(nom)) return args.filter((a, i) => args[i - 1] !== '-i' && !/^-i./.test(a) && !/^(-o)?IdentityFile[= ]/i.test(a));
   if (nom === 'rsync') return args.filter((a, i) => !RSYNC_COMMANDE.test(args[i - 1] ?? '') && !a.startsWith('--rsh='));
+  if (/^(docker|podman)$/.test(nom)) return sansMontages(args);
   return sansFichiersUtilises(nom, args);
 }
 

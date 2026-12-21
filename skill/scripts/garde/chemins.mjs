@@ -16,11 +16,19 @@ const NOM_SECRET = /^(\.env.*|.+\.(pem|key)|id_(rsa|dsa|ecdsa|ed25519)|serviceAc
 const NOM_MODELE = /^\.env.*(example|sample|template|dist)$/i;
 const CHEMIN_SECRET = /(^|\/)(\.aws\/credentials|\.config\/gcloud(\/.*)?|AppData\/Roaming\/gcloud(\/.*)?|proc\/[^/]+\/environ|\.m2\/settings(-security)?\.xml|\.gradle\/gradle\.properties)$/i;
 
+// Identifiants personnels, hors de tout projet. « .npmrc » n'en est un que dans un dossier personnel : celui d'un projet est un réglage ordinaire.
+const PERSONNEL = /(^|\/)(\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.kube\/config|\.docker\/config\.json|\.config\/gh\/hosts\.yml)$/i;
+const NPMRC_PERSONNEL = /^([a-z]:)?\/(root|(home|users)\/[^/]+)\/\.npmrc$/i;
+
 const barres = (c) => { const b = c.replace(/\\/g, '/'); let fin = b.length; while (fin > 1 && b[fin - 1] === '/') fin -= 1; return b.slice(0, fin); };
+
+const personnel = (c) => PERSONNEL.test(c) || (/\/\.npmrc$/i.test(c) && (NPMRC_PERSONNEL.test(c) || c.slice(0, -'/.npmrc'.length) === barres(os.homedir())));
+// Le même, pour un mot tel qu'il est écrit : ~/.npmrc, $HOME/.kube/config.
+export const citePersonnel = (mot) => personnel(barres(resoudre(mot, null) ?? mot));
 
 export function nomSecret(chemin) {
   const c = barres(chemin); const nom = c.slice(c.lastIndexOf('/') + 1);
-  return (NOM_SECRET.test(nom) && !NOM_MODELE.test(nom)) || CHEMIN_SECRET.test(c);
+  return (NOM_SECRET.test(nom) && !NOM_MODELE.test(nom)) || CHEMIN_SECRET.test(c) || personnel(c);
 }
 
 export const nomModele = (chemin) => NOM_MODELE.test(barres(chemin).split('/').at(-1));

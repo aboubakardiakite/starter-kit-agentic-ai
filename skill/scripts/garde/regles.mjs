@@ -58,7 +58,7 @@ const DEPLACEMENTS_MAX = 500; // cd suivis
 // Commande douteuse : un de ces mots suffit pour demander, si la famille est active.
 const MOTS_SENSIBLES = [
   [/(?<![\w-])(rm|rmdir|remove-item)\b/i, ['suppression', 'suppression-hors-projet']], [/\bpush\b/i, ['push', 'push-force']], [/\b(drop|truncate)/i, ['base-suppression', 'base-modification']],
-  [/deploy/i, ['deploiement']], [/(?<!\w)\.env|\.m2[\\/]+settings(-security)?\.xml|\.gradle[\\/]+gradle\.properties/i, ['secrets']], [/\.agentkit[\\/]+(politique|garde)|\.(claude[\\/]+settings|codex[\\/]+(hooks|config)|github[\\/]+(hooks|copilot))/i, ['protection']],
+  [/deploy/i, ['deploiement']], [/(?<!\w)\.env|\.m2[\\/]+settings(-security)?\.xml|\.gradle[\\/]+gradle\.properties|\.(netrc|pgpass|pypirc|git-credentials)\b/i, ['secrets']], [/\.agentkit[\\/]+(politique|garde)|\.(claude[\\/]+settings|codex[\\/]+(hooks|config)|github[\\/]+(hooks|copilot))/i, ['protection']],
 ];
 
 const CHANGE_DOSSIER = parmi('cd chdir pushd popd set-location sl push-location');

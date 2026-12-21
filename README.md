@@ -86,7 +86,6 @@ Les garde-fous évitent les erreurs. Ils n'arrêtent pas un contournement volont
 - **Collègues sans Node ou sans approbation.** Chaque personne du projet doit avoir Node 20 ou plus et activer les garde-fous.
 - **Commandes que le contrôle laisse passer**, même si elles affichent un secret, suppriment des fichiers ou effacent des données : `grep -r CLE .`, `python3 outils/nettoyer.py`, `curl -X DELETE https://exemple.test/clients/1`. Il ne lit pas le contenu d'un script Python ou Node.
 - **Secrets non reconnus.** Ils sont repérés au nom du fichier : un mot de passe dans `config.json` reste lisible. Un `application-local.yml` créé après la configuration aussi. Ajoute ces fichiers à `gardeFous.chemins`.
-- **Identifiants personnels**, hors du projet : `~/.npmrc`, `~/.netrc`, `~/.git-credentials` et `~/.kube/config` restent lisibles, et `gardeFous.chemins` ne peut pas les ajouter.
 - **Hook trop lent ou en panne.** D'après leur documentation, Copilot laisse passer l'action si le délai (10 s) est dépassé, et Codex peut la laisser passer en cas de délai dépassé ou d'erreur. Claude Code la refuse à partir de la version 2.1.295 seulement.
 - **Accès des agents dans Codex.** Un agent « lecture » n'y est limité que par une consigne. Dans Claude Code et Copilot, sa liste d'outils est réduite.
 

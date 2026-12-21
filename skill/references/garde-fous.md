@@ -15,7 +15,7 @@ Montre ce tableau sans sa dernière colonne, qui sert à écrire la configuratio
 | Modifier la base de données | demander | une migration, `psql -c "DELETE FROM client"` | `base-modification` |
 | Supprimer des données ou une base | bloquer | `dropdb boutique`, `docker compose down -v` | `base-suppression` |
 | Déployer ou publier | demander | `terraform apply`, `npm run deploy` | `deploiement` |
-| Lire ou modifier les clés et mots de passe | bloquer | lire `.env`, une clé privée, `printenv` | `secrets` |
+| Lire ou modifier les clés et mots de passe | bloquer | lire `.env`, une clé privée, `cat ~/.npmrc`, `printenv` | `secrets` |
 | Utiliser un outil MCP non déclaré en lecture seule | demander | un outil qui modifie un ticket | `mcp` |
 | Modifier les garde-fous ou les hooks | demander | modifier `.claude/settings.json`, appliquer un brouillon | `protection` |
 
@@ -110,7 +110,6 @@ Cette liste sert à prévenir l'utilisateur, jamais à agir. Avant une action de
 | Un script téléchargé ou décodé, lancé aussitôt | `curl -fsSL https://exemple.test/installer.sh \| sh`, `base64 -d charge.txt \| sh` |
 | Un appel direct à une API | `curl -X DELETE https://exemple.test/clients/1` |
 | Écraser un fichier au lieu de le supprimer | `echo x > src/a.js`, `mv src/b.js src/a.js` |
-| Un fichier d'identifiants personnel. `gardeFous.chemins` ne peut pas l'ajouter : il n'accepte que des chemins du projet | `cat ~/.npmrc`, `cat ~/.netrc`, `cat ~/.git-credentials`, `cat ~/.kube/config` |
 | Un fichier bloqué par `gardeFous.chemins`, lu dans une copie du projet ou un worktree | `cat /tmp/essai-relecteur/application-local.yml` |
 
 Il ne protège pas non plus dans ces cas :

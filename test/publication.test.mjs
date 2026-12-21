@@ -71,9 +71,8 @@ test('l’extrait de session montre les textes du contrôle', () => {
 test('ce que le README dit non protégé passe vraiment, dans les trois IA', () => {
   const juger = creerJuge(); const lignes = partie('Ce qui n’est pas protégé').split('\n');
   const commandes = codes(lignes.find((l) => l.startsWith('- **Commandes')));
-  const personnels = codes(lignes.find((l) => l.startsWith('- **Identifiants personnels')) ?? '').map((f) => `cat ${f}`); // ligne retirée si le contrôle les bloque
   assert.ok(commandes.length >= 3);
-  for (const c of [...commandes, ...personnels]) for (const ia of TOUS) assert.equal(juger(c, ia).permissionDecision, undefined, `${c}, ${ia}`);
+  for (const c of commandes) for (const ia of TOUS) assert.equal(juger(c, ia).permissionDecision, undefined, `${c}, ${ia}`);
 });
 
 test('un fichier de mots de passe créé après la configuration est lisible, comme le dit le README', () => {
