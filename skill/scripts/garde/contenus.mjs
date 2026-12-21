@@ -1,6 +1,7 @@
 // Quels arguments d'un programme désignent des fichiers, et lesquels il peut modifier. Aucun accès disque.
 import { nomModele } from './chemins.mjs';
 import { sansFichiersUtilises } from './java.mjs';
+import { developperAccolades } from './motifs.mjs';
 import { INTERPRETES, finOptions, lireGit, parmi } from './programmes.mjs';
 
 // Programmes qui affichent leurs arguments, ou ne regardent que les noms et les droits des fichiers.
@@ -15,8 +16,11 @@ const FILTRES = {
   ...Object.fromEntries('awk gawk mawk jq yq'.split(' ').map((n) => [n, parmi('-F -v --indent')])),
 };
 const SCRIPT_DONNE = /^(-e|-f|--regexp|--file|--expression|--from-file)(=|$)|^-[a-zA-Z]*[ef]$/;
-// Options dont la valeur est un texte, une exclusion, ou un fichier chargé sans être montré.
-const OPTION_TEXTE = /^--(message|title|body|notes|subject|author|grep|format|pretty|trailer|env-file(-if-exists)?|[\w-]*(exclude|ignore)[\w-]*)$/;
+// Options dont la valeur est une exclusion, ou un fichier chargé sans être montré ; pour git et gh, aussi un texte.
+const OPTION_NEUTRE = /^--(env-file(-if-exists)?|[\w-]*(exclude|ignore)[\w-]*)$/;
+const OPTION_TEXTE = /^--(message|title|body|notes|subject|author|grep|format|pretty|trailer)$/;
+const FORGES = /^(git|gh|glab)$/;
+const optionNeutre = (nom, option) => OPTION_NEUTRE.test(option) || (FORGES.test(nom) && OPTION_TEXTE.test(option));
 const TEXTE_GIT = /^-[a-zA-Z]*m$/;
 const TEXTE_GH = parmi('-t -b -n');
 const EXCLU_GIT = /^:(!|\^|\(exclude)/;
@@ -92,11 +96,11 @@ export function fichiersCites(nom, argsRecus, entree = '') {
     const a = suite[i];
     if (a.startsWith('-') && a !== '-') {
       const [option] = a.split('=', 1);
-      if (OPTION_TEXTE.test(option)) { if (!a.includes('=')) i += 1; continue; }
+      if (optionNeutre(nom, option)) { if (!a.includes('=')) i += 1; continue; }
       if (filtre?.(a) || (nom === 'git' && TEXTE_GIT.test(a)) || (/^(gh|glab)$/.test(nom) && TEXTE_GH(a))) { i += 1; continue; }
     } else if (motifAttendu) { motifAttendu = false; if (nom !== 'perl' || estCode(a)) continue; }
     if (nom === 'git' && EXCLU_GIT.test(a)) continue;
-    resultat.push(...(interprete && estCode(a) ? citations(a) : morceaux(a)));
+    resultat.push(...(interprete && estCode(a) ? citations(a) : developperAccolades(a).flatMap(morceaux)));
   }
   return resultat;
 }
@@ -116,7 +120,7 @@ export function fichiersModifies(nom, argsRecus, entree = '') {
   if (nom === 'curl') return args.filter((a, i) => /^(-o|--output)$/.test(args[i - 1]));
   if (/^(g?sed|yq|perl)$/.test(nom) && !args.some((a) => EN_PLACE.test(a))) return [];
   if (nom === 'git' && !GIT_MODIFIE(lireGit(args).sous)) return [];
-  const positionnels = args.filter((a, i) => !/^-./.test(a) && !OPTION_TEXTE.test(args[i - 1] ?? ''));
+  const positionnels = args.filter((a, i) => !/^-./.test(a) && !optionNeutre(nom, args[i - 1] ?? ''));
   if (COPIES(nom) || DEPLACEMENTS(nom)) {
     const k = args.findIndex((a) => /^(-t|--target-directory)(=|$)/.test(a));
     const cible = k < 0 ? positionnels.at(-1) : args[k].split('=')[1] ?? args[k + 1];

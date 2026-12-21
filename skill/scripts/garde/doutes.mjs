@@ -1,5 +1,7 @@
 // Ce qu'il faut encore regarder dans une commande impossible à analyser avec certitude. Aucun accès disque.
 import { fichiersCites, neFaitQueLire } from './contenus.mjs';
+import { objectifs, outilJava, sansFichiersUtilises } from './java.mjs';
+import { lanceurJava } from './lanceurs.mjs';
 
 const nomsUtilises = (texte) => new Set([...texte.matchAll(/\$\{?(\w+)/g)].map((m) => m[1]));
 
@@ -19,6 +21,8 @@ export function textesDouteux(texte, { appels, horsAppels: { ouvert, autres, val
   if (ouvert) general.push(texte);
   for (const appel of appels) {
     const nom = appel.mots[0].toLowerCase(); const args = appel.mots.slice(1); const mots = appel.mots.join(' ');
+    const java = lanceurJava(nom, args) ?? { nom, args }; const demandes = objectifs(outilJava(java.nom), java.args);
+    if (demandes) { general.push(demandes.join(' ')); secrets.push(sansFichiersUtilises(java.nom, java.args).join(' ')); continue; } // un nom de module ou de test n'est pas un indice
     const lecture = neFaitQueLire(nom, args); const suite = lecture && suivre(appel);
     if (!lecture || suite.transmis) general.push(mots);
     if (!lecture || suite.transmis || suite.recherche) secrets.push(mots); else secrets.push(...fichiersCites(nom, args));

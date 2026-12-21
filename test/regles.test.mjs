@@ -347,7 +347,7 @@ test('commande douteuse : les motifs cherchés et les textes affichés ne compte
     'X=1; echo "push $X"', 'F=a; git log --grep push -- $F', 'find . -name "*deploy*" | xargs wc -l', 'F=a; grep drop $F 2>/dev/null | head',
   ]);
   tous('demander', undefined, [
-    'eval "$X git push"', '"$X" firebase deploy', 'f=.env; cat $f', 'cat {a,.env}', 'X=push; git $X', 'X="git push"; $X', 'X="git push"; eval "$X"', 'grep push a; "$X" git push', 'printf "$A push" | xargs git', 'find . | xargs rm', 'find . -name .env | xargs cat', 'git ls-files .env | xargs cat', 'ls .env* | xargs cat', 'F=.env; grep push $F', 'grep push "non fermé', 'A=x; find . -name "$A" -exec sh -c "$B push" \\;',
+    'eval "$X git push"', '"$X" firebase deploy', 'f=.env; cat $f', 'X=push; git $X', 'X="git push"; $X', 'X="git push"; eval "$X"', 'grep push a; "$X" git push', 'printf "$A push" | xargs git', 'find . | xargs rm', 'find . -name .env | xargs cat', 'git ls-files .env | xargs cat', 'ls .env* | xargs cat', 'F=.env; grep push $F', 'grep push "non fermé', 'A=x; find . -name "$A" -exec sh -c "$B push" \\;',
   ]);
 });
 
@@ -732,4 +732,48 @@ test('texte Java très long : jugé vite', () => {
   juger(`mvn test -D${'quarkusliquibase'.repeat(20_000)}=true`); juger(`gradle ${'publish'.repeat(20_000)}`); juger(`mvn ${'a:'.repeat(50_000)}`);
   juger(`${suiteDe(5000, (i) => `A${i}=1`).join(' ')} bash -c '${'ls;'.repeat(5000)}'`);
   assert.ok(Date.now() - debut < 5000, `${Date.now() - debut} ms`);
+});
+
+test('objectif Maven ou Gradle donné par une variable', () => {
+  tous('demander', undefined, [
+    'mvn $GOAL', './mvnw -q "$1"', 'mvn "$@"', 'gradle $TASK', './gradlew :db:$TASK', 'mvn $(cat but.txt)', 'mvn `cat but.txt`', 'mvn flyway:$GOAL', 'mvn clean ${GOAL:-install}', 'gradle "${T:-clean}"', 'G=$X; mvn $G', 'G=test; read G; mvn $G', 'for G in test flyway:clean; do mvn $G; done', 'G=test; for G in flyway:clean; do mvn $G; done',
+    'f() { mvn "$@"; }; f flyway:clean', 'MAVEN_OPTS=$X; mvn $MAVEN_OPTS test', 'G=deploy; mvn $G', 'MAVEN_ARGS="liquibase:update" mvn', 'MAVEN_ARGS="$BUT" mvn test',
+  ]);
+  tous('bloquer', 'base-suppression', [
+    'G=flyway:clean; mvn $G', 'G=clean; mvn flyway:${G}', 'G="clean flyway:clean"; mvn $G', 'T=flywayClean && ./gradlew :db:$T', 'export G=flyway:clean; mvn $G', 'G=test; G=flyway:clean; mvn $G', 'MAVEN_ARGS="flyway:clean" mvn', 'MAVEN_ARGS=liquibase:dropAll ./mvnw -q', 'export MAVEN_ARGS=flyway:clean; mvn test', 'MAVEN_ARGS="-q -Dquarkus.flyway.clean-at-start=true" mvn quarkus:dev',
+    'MAVEN_OPTS=flyway:clean; mvn $MAVEN_OPTS test', 'mvn flyway:{clean,info}', 'mvn org.liquibase:liquibase-maven-plugin:$V:dropAll',
+  ]);
+  tous('autoriser', undefined, [
+    'mvn test -Dtest=$TEST', 'mvn -pl $MODULE test', 'mvn -P $PROFIL package', 'mvn -s $REGLAGES test', 'gradle test --tests "$TEST"', './gradlew :$MODULE:test', 'mvn $MAVEN_OPTS test', 'mvn $MAVEN_CLI_OPTS test', 'mvn ${MAVEN_CLI_OPTS} clean verify', './mvnw "${MVN_ARGS[@]}" test', 'gradle $GRADLE_FLAGS build', 'mvn $JAVA_OPTIONS package',
+    'G=test; mvn $G', 'G="clean verify"; mvn -q $G', 'T=build; ./gradlew :api:$T', 'mvn org.x:rapport-maven-plugin:${VERSION}:report', 'MAVEN_ARGS="-B -ntp" mvn test', 'MAVEN_ARGS="$MAVEN_ARGS -B" mvn test',
+  ]);
+  const p = politique({ familles: { suppression: 'demander' } });
+  assert.equal(juger('mvn $GOAL', { p }).niveau, 'autoriser', 'aucune famille concernée n’est active');
+});
+
+test('propriétés Java : autres noms et autres formes de variables d’environnement', () => {
+  tous('bloquer', 'base-suppression', [
+    'mvn quarkus:dev -Dquarkus.hibernate-orm.schema-management.strategy=drop-and-create', 'mvn spring-boot:run -Dspring.jpa.properties.hibernate.hbm2ddl.auto=create', 'java -Dhibernate.hbm2ddl.auto=create-drop -jar x.jar',
+    'set QUARKUS_FLYWAY_CLEAN_AT_START=true && mvn quarkus:dev', "$env:QUARKUS_FLYWAY_CLEAN_AT_START='true'; mvn quarkus:dev", "$env:QUARKUS_FLYWAY_CLEAN_AT_START = 'true'; mvn quarkus:dev", 'export QUARKUS_FLYWAY_CLEAN_AT_START=true; mvn quarkus:dev', 'QUARKUS_FLYWAY_CLEAN_AT_START=true; export QUARKUS_FLYWAY_CLEAN_AT_START; mvn quarkus:dev', 'declare -x QUARKUS_FLYWAY_CLEAN_AT_START=true; mvn quarkus:dev', 'mvnDebug flyway:clean',
+  ]);
+  tous('autoriser', undefined, ['set QUARKUS_FLYWAY_CLEAN_AT_START=false && mvn quarkus:dev', "$env:QUARKUS_PROFILE='dev'; mvn quarkus:dev", 'mvn test -Dspring.jpa.properties.hibernate.hbm2ddl.auto=validate', 'set -e; mvn test']);
+});
+
+test('Java : essais à blanc, autres publications et fausses alertes', () => {
+  tous('autoriser', undefined, [
+    'gradle --dry-run publish', 'gradle publish -m', 'gradle -m flywayClean', './gradlew --dry-run :db:dropAll', 'mvn release:prepare -DdryRun=true', 'mvn -DdryRun release:prepare', 'mvn -s~/.m2/settings.xml test', 'mvn -gs~/.m2/settings.xml test', 'gradle init --type java-application --project-name update', 'gradle rollbackTest', 'gradle bootBuildImage',
+  ]);
+  tous('demander', 'deploiement', ['quarkus image push', 'mvn docker:push', 'gradle artifactoryPublish', 'gradle bootBuildImage --publishImage', 'mvn release:prepare -DdryRun=false', 'mvn release:prepare release:perform -DdryRun=true', 'gradle clean :api:artifactoryPublish']);
+  const p = politique({ chemins: [{ motif: '**/flyway.conf', niveau: 'bloquer' }] });
+  tous('autoriser', undefined, ['./gradlew flywayInfo -Pflyway.configFiles=flyway.conf'], { p });
+});
+
+test('réglages Maven et Gradle : formats, accolades et variables', () => {
+  tous('bloquer', 'secrets', [
+    'xmllint --format ~/.m2/settings.xml', 'afficher --pretty ~/.gradle/gradle.properties', 'cat ~/.m2/settings.{xml,bak}', 'cat ~/.m2/{settings.xml,x}', 'cat ~/.m2/{x,{y,settings.xml}}', 'cat .env{,.local}', 'cat {a,.env}', 'cp ~/.m2/{settings.xml,x} /tmp',
+  ]);
+  tous('demander', 'secrets', ['F=~/.m2/settings.xml; cat $F', 'F=~/.gradle/gradle.properties; cat $F', 'D=~/.m2/settings-security.xml && head "$D"']);
+  tous('autoriser', undefined, [
+    'git log --format "voir .env" -5', 'git log --pretty ".env"', 'gh pr create --body "voir .env" --title .env', 'xmllint --format pom.xml', 'cat src/{a,b}.js', 'S=x; mvn -s ~/.m2/settings.xml test -Dtest=$S', 'S=x; sh mvnw -s ~/.m2/settings.xml test -Dtest=$S', 'F=pom.xml; cat $F', `cat ${'{a,b}'.repeat(40)}`,
+  ]);
 });

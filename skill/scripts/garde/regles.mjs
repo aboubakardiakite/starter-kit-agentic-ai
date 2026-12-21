@@ -4,10 +4,10 @@ import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
 import { developper, dossierRegenerable, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
-import { effetsProprietes } from './java.mjs';
+import { creerValeurs, definitions, effetsProprietes, outilJava, remplacerObjectifs } from './java.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
-import { citer, deballer, lireScript, resoudreDossiers } from './lanceurs.mjs';
+import { citer, deballer, lanceurJava, lireScript, resoudreDossiers } from './lanceurs.mjs';
 import { jugerFichiersLances, jugerScript } from './scripts.mjs';
 import { ouvreListeSecrete, textesDouteux } from './doutes.mjs';
 import { creerSuivi } from './flux.mjs';
@@ -40,6 +40,10 @@ const RISQUES = {
   protection: 'Ces fichiers portent les garde-fous du projet.',
 };
 
+// Seules familles qui comptent dans le contenu de mvnw et gradlew : un vrai lanceur télécharge, supprime ses fichiers temporaires et lit des réglages.
+const FAMILLES_LANCEUR = new Set(['base-suppression', 'push', 'push-force', 'deploiement', 'suppression-hors-projet']);
+const FAMILLES_JAVA = ['base-suppression', 'base-modification', 'deploiement'];
+
 const RANG = { autoriser: 0, demander: 1, bloquer: 2 };
 const LANCEURS_MAX = 10;
 const DOSSIERS_MAX = 32;
@@ -54,7 +58,7 @@ const DEPLACEMENTS_MAX = 500; // cd suivis
 // Commande douteuse : un de ces mots suffit pour demander, si la famille est active.
 const MOTS_SENSIBLES = [
   [/(?<![\w-])(rm|rmdir|remove-item)\b/i, ['suppression', 'suppression-hors-projet']], [/\bpush\b/i, ['push', 'push-force']], [/\b(drop|truncate)/i, ['base-suppression', 'base-modification']],
-  [/deploy/i, ['deploiement']], [/(?<!\w)\.env/i, ['secrets']], [/\.agentkit[\\/]+(politique|garde)|\.(claude[\\/]+settings|codex[\\/]+(hooks|config)|github[\\/]+(hooks|copilot))/i, ['protection']],
+  [/deploy/i, ['deploiement']], [/(?<!\w)\.env|\.m2[\\/]+settings(-security)?\.xml|\.gradle[\\/]+gradle\.properties/i, ['secrets']], [/\.agentkit[\\/]+(politique|garde)|\.(claude[\\/]+settings|codex[\\/]+(hooks|config)|github[\\/]+(hooks|copilot))/i, ['protection']],
 ];
 
 const CHANGE_DOSSIER = parmi('cd chdir pushd popd set-location sl push-location');
@@ -77,6 +81,7 @@ class Juge {
     this.racine = reel(absolue); this.racines = [...new Set([this.racine, absolue])];
     this.parents = dossiersDuDepot(this.racine).slice(0, -1); // leurs réglages comptent aussi pour les IA
     this.verdict = { niveau: 'autoriser', famille: null, raison: '' };
+    this.lanceur = false; // vrai pendant l'examen du contenu de mvnw ou gradlew
     this.secondaire = false; // vrai pendant l'examen depuis un dossier qui n'est pas le principal
     this.scripts = new Set(); this.ecrits = new Set(); this.paquets = new Map(); this.espaces = new Map(); this.fichiers = new Set(); this.regenerables = new Map(); this.liens = new Map();
     this.appels = 0; this.budget = { lectures: LECTURES_MAX, caracteres: CARACTERES_MAX, comparaisons: COMPARAISONS_MAX, deplacements: DEPLACEMENTS_MAX };
@@ -89,7 +94,9 @@ class Juge {
     return n === undefined ? 'autoriser' : n;
   }
 
-  retenir(niveau, famille, raison) {
+  // limite : une limite d'analyse est dépassée, ce qui compte toujours.
+  retenir(niveau, famille, raison, limite = false) {
+    if (this.lanceur && !limite && !FAMILLES_LANCEUR.has(famille)) return;
     let n = Object.hasOwn(RANG, niveau) ? niveau : 'demander'; // niveau mal écrit : prudence
     if (this.secondaire && n === 'bloquer') n = 'demander';
     if (RANG[n] > RANG[this.verdict.niveau]) this.verdict = { niveau: n, famille, raison };
@@ -101,12 +108,13 @@ class Juge {
   depasser(quoi) {
     const { chemins, commandes } = this.politique;
     const refuse = Object.keys(RISQUES).some((f) => f !== 'mcp' && this.niveau(f) === 'bloquer') || [...(chemins ?? []), ...(commandes ?? [])].some((r) => r.niveau === 'bloquer');
-    this.retenir(refuse ? 'bloquer' : 'demander', null, `${quoi}. Son effet ne peut pas être vérifié.`);
+    this.retenir(refuse ? 'bloquer' : 'demander', null, `${quoi}. Son effet ne peut pas être vérifié.`, true);
   }
 
   incertain(quoi) { this.retenir('demander', null, `${quoi}. Son effet ne peut pas être vérifié.`); }
 
   douter({ general, secrets }) {
+    if (this.lanceur) return;
     for (const [mot, familles] of MOTS_SENSIBLES) {
       const famille = familles.find((f) => this.niveau(f) !== 'autoriser');
       if (famille && mot.test(famille === 'secrets' ? secrets : general)) this.retenir('demander', famille, `Commande impossible à analyser avec certitude, qui contient un terme sensible. ${RISQUES[famille]}`);
@@ -141,7 +149,7 @@ class Juge {
   // filtre : seulement les fichiers du dossier mot que ce filtre de recherche désigne.
   examiner(mot, { ecrit = false, supprime = false, creation = false, filtre = null }, ctx) {
     this.depuisChaque(ctx, (dossier) => {
-      const cle = [dossier, ecrit, supprime, creation, ctx.distant, this.secondaire, filtre, mot].join('\0');
+      const cle = [dossier, ecrit, supprime, creation, ctx.distant, this.secondaire, this.lanceur, filtre, mot].join('\0');
       if (this.fichiers.has(cle)) return;
       this.fichiers.add(cle);
       if (this.fichiers.size > FICHIERS_MAX) { this.depasser('Commande qui cite trop de fichiers'); return; }
@@ -220,9 +228,12 @@ class Juge {
     const resultat = decouper(texte); const { appels, douteux, incomplet } = resultat; const suivre = creerSuivi(appels);
     if (incomplet) this.depasser('Commande trop longue ou trop imbriquée');
     if (douteux) this.douter(textesDouteux(texte, resultat, suivre, ctx.parametres));
-    for (const [famille, quoi] of effetsProprietes(resultat.horsAppels.affectations)) this.signaler(famille, quoi);
     if (ouvreListeSecrete(appels, suivre)) this.douter({ general: '', secrets: '.env' });
     const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, programmes: null, texte, suivre, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
+    const definies = definitions(appels, resultat.horsAppels); interne.valeurs = creerValeurs(texte, definies);
+    for (const [famille, quoi] of effetsProprietes(definies)) this.signaler(famille, quoi);
+    // Maven lit MAVEN_ARGS comme des arguments.
+    for (const d of definies) if (d.startsWith('MAVEN_ARGS=')) this.jugerProgramme('mvn', d.slice('MAVEN_ARGS='.length).split(/\s+/).filter((m) => m && !/^\$\{?MAVEN_ARGS\}?$/.test(m)), { entree: '', redirections: [] }, interne);
     for (const appel of appels) {
       if (this.verdict.niveau === 'bloquer') return interne; // rien de plus strict à trouver
       this.appels += 1;
@@ -233,8 +244,17 @@ class Juge {
     return interne;
   }
 
+  // Ce que fait un programme d'après ses arguments.
+  jugerProgramme(nom, argsRecus, appel, ctx) {
+    const { args, inconnu } = remplacerObjectifs(outilJava(nom), argsRecus, ctx.valeurs);
+    if (inconnu && FAMILLES_JAVA.some((f) => this.niveau(f) !== 'autoriser')) this.incertain(`Objectif de ${nom} donné par une variable ou une autre commande`);
+    for (const [famille, quoi] of classer(nom, args, appel, ctx.lit)) this.signaler(famille, quoi);
+  }
+
   jugerAppel(appel, ctx) {
-    const nom = appel.mots[0].toLowerCase().replace(/\.(cmd|bat|ps1)$/, ''); const args = appel.mots.slice(1);
+    let nom = appel.mots[0].toLowerCase().replace(/\.(cmd|bat|ps1)$/, ''); let args = appel.mots.slice(1);
+    const lanceur = lanceurJava(nom, args);
+    if (lanceur) { if (lanceur.nom !== nom) this.jugerMotifs(nom, args); ({ nom, args } = lanceur); }
     if (/[$`]/.test(nom)) this.douter({ general: appel.mots.join(' '), secrets: appel.mots.join(' ') });
     this.jugerMotifs(nom, args);
     // Une redirection ne dit pas son sens : sans « > » dans le texte, elle ne peut que lire.
@@ -252,7 +272,7 @@ class Juge {
     const script = lireScript(nom, args);
     if (script) { jugerScript(this, script, ctx); return; }
 
-    for (const [famille, quoi] of classer(nom, args, appel, ctx.lit)) this.signaler(famille, quoi);
+    this.jugerProgramme(nom, args, appel, ctx);
     // Un nom de cible n'est qu'un indice : il fait demander, jamais bloquer pour une base.
     for (const [famille, quoi] of classerCibles(nom, args)) {
       if (famille !== 'base-suppression') this.signaler(famille, quoi);
@@ -270,7 +290,7 @@ class Juge {
     if (commandeSsh) this.jugerTexte(commandeSsh, { ...ctx, lanceurs: ctx.lanceurs + 1 });
     const kit = appel.mots.findIndex((m) => /(^|[\\/])agentkit\.mjs$/.test(m));
     if (kit >= 0 && kit <= 5 && (kit === 0 || INTERPRETES.test(nom)) && appel.mots.indexOf('appliquer', kit) > 0) this.signaler('protection', 'application de la configuration du kit');
-    jugerFichiersLances(this, nom, args, ctx);
+    jugerFichiersLances(this, nom, args, ctx, lanceur);
   }
 
   // Transmet au programme lancé ce que le lanceur reçoit : texte connu, tube inconnu ou fichier.

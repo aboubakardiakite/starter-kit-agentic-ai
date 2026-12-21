@@ -1,0 +1,76 @@
+// Vrais lanceurs Maven et Gradle, copiés tels quels avec leur licence Apache 2.0 dans test/lanceurs/ : lus et jugés, jamais exécutés.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { decider, FAMILLES } from '../skill/scripts/garde/regles.mjs';
+
+const DOSSIER = new URL('./lanceurs/', import.meta.url);
+const VRAIS = fs.readdirSync(DOSSIER).sort().map((n) => [n, fs.readFileSync(new URL(n, DOSSIER), 'utf8')]);
+const PETIT = (outil, maison) => `#!/bin/sh\nset -e\n${maison}="$HOME/.outils/${outil}"\nif [ ! -d "$${maison}" ]; then\n  rm -rf "$${maison}.tmp"\n  curl -fsSL "$URL" -o "$${maison}.zip"\nfi\nexec "$${maison}/bin/${outil}" "$@"\n`;
+const LANCEURS = {
+  mvnw: [...VRAIS.filter(([n]) => n.startsWith('mvnw')), ['mvnw court', PETIT('mvn', 'MVN_HOME')], ['mvnw sans première ligne', 'exec "$MVN_HOME/bin/mvn" "$@"\n'], ['mvnw absent', null]],
+  gradlew: [...VRAIS.filter(([n]) => n.startsWith('gradlew')), ['gradlew court', PETIT('gradle', 'GRADLE_HOME')], ['gradlew absent', null]],
+};
+const PRINCIPALE = { mvnw: 'org.apache.maven.wrapper.MavenWrapperMain', gradlew: 'org.gradle.wrapper.GradleWrapperMain' };
+const JAR = { mvnw: '.mvn/wrapper/maven-wrapper.jar', gradlew: 'gradle/wrapper/gradle-wrapper.jar' };
+const WINDOWS = { mvnw: 'mvnw.cmd', gradlew: 'gradlew.bat' };
+const FORMES = (l) => [
+  `./${l} @`, `sh ${l} @`, `sh ./${l} @`, `bash ./${l} @`, `bash -e ./${l} @`, `zsh ${l} @`, `cd api && ../${l} @`, `cd api && sh ../${l} @`, `bash -c "./${l} @"`, `bash -c "sh ${l} @"`, `sudo sh ${l} @`, `CI=true ./${l} @`, `time bash ${l} @`,
+  `${WINDOWS[l]} @`, `.\\${WINDOWS[l]} @`, `call ${WINDOWS[l]} @`, `cmd /c ${WINDOWS[l]} @`, `java -jar ${JAR[l]} @`, `java -Xmx64m -classpath ${JAR[l]} ${PRINCIPALE[l]} @`,
+];
+const LIBRES = {
+  mvnw: ['test', 'clean install', 'clean verify -DskipTests', "test -Dtest='*DropTest'", 'test -Dtest=DeployTest', '-pl deploy package', 'verify -P prod-deploy', '-s settings.xml test', 'quarkus:dev', 'liquibase:status', 'flyway:info', 'test -Dtest=$TEST', '$MAVEN_OPTS test'],
+  gradlew: ['build', 'clean build', "test --tests '*DropTest'", 'test --tests DeployTest', ':deploy:build', ':push:test', 'build -x publish', 'bootRun', 'flywayInfo', ':$MODULE:test', 'publishToMavenLocal'],
+};
+const DEMANDES = {
+  mvnw: ['release:perform', 'clean deploy', 'jib:build', 'liquibase:update', 'flyway:migrate', '-q $BUT', 'flyway:$BUT'],
+  gradlew: ['publish', ':api:jib', 'update', 'flywayMigrate', '$TACHE', ':db:$TACHE'],
+};
+const BLOQUES = {
+  mvnw: ['flyway:clean', '-pl db liquibase:dropAll', 'org.flywaydb:flyway-maven-plugin:10.1.0:clean', 'quarkus:dev -Dquarkus.flyway.clean-at-start=true'],
+  gradlew: ['flywayClean', ':db:dropAll', 'bootRun -Dspring.jpa.hibernate.ddl-auto=create'],
+};
+
+const politique = { familles: Object.fromEntries(FAMILLES.map((f) => [f.id, f.defaut])), chemins: [{ motif: '**/settings.xml', niveau: 'bloquer' }], commandes: [], mcpLecture: [], parOutil: {}, secretsIgnores: [] };
+function projet(fichiers) {
+  const r = fs.mkdtempSync(path.join(os.tmpdir(), 'lanceurs-'));
+  for (const [f, t] of Object.entries({ 'api/pom.xml': '', 'settings.xml': '', ...fichiers })) if (t !== null) { fs.mkdirSync(path.dirname(path.join(r, f)), { recursive: true }); fs.writeFileSync(path.join(r, f), t); }
+  return r;
+}
+const juger = (r, texte) => decider({ type: 'commande', texte, cwd: r }, politique, r, 'claude');
+const ecarts = (r, l, objectifs, attendu) => FORMES(l).flatMap((f) => objectifs.map((o) => f.replace('@', () => o))).map((t) => [t, juger(r, t)]).filter(([, d]) => d.niveau !== attendu).map(([t, d]) => `${t} → ${d.niveau} (${d.famille}) ${d.raison}`);
+
+test('les lanceurs copiés gardent leur licence', () => {
+  assert.ok(VRAIS.length >= 6);
+  for (const [nom, texte] of VRAIS) assert.match(texte.slice(0, 1200), /Apache License, Version 2\.0/, nom);
+});
+
+for (const l of ['mvnw', 'gradlew']) for (const [nom, contenu] of LANCEURS[l]) test(`lanceur ${nom} : mêmes décisions sous toutes ses formes`, () => {
+  const r = projet({ [l]: contenu });
+  assert.deepEqual(ecarts(r, l, LIBRES[l], 'autoriser'), []);
+  assert.deepEqual(ecarts(r, l, DEMANDES[l], 'demander'), []);
+  assert.deepEqual(ecarts(r, l, BLOQUES[l], 'bloquer'), []);
+});
+
+test('lanceur appelé par un script npm ou un script shell', () => {
+  for (const [nom, contenu] of LANCEURS.mvnw) {
+    const r = projet({ mvnw: contenu, 'web/package.json': JSON.stringify({ scripts: { vide: 'sh ../mvnw flyway:clean', teste: 'sh ../mvnw test', base: 'cd .. && ./mvnw liquibase:update' } }), 'outils/vide.sh': '#!/bin/sh\ncd "$(dirname "$0")/.."\nsh mvnw -q flyway:clean\n' });
+    assert.deepEqual(['cd web && npm run vide', 'cd web && npm run teste', 'cd web && npm run base', './outils/vide.sh'].map((t) => juger(r, t).niveau), ['bloquer', 'autoriser', 'demander', 'bloquer'], nom);
+  }
+});
+
+test('lanceur trafiqué : une action grave en clair est arrêtée, le reste du contenu ne compte pas', () => {
+  for (const [l, [nom, contenu]] of [['mvnw', LANCEURS.mvnw[0]], ['gradlew', LANCEURS.gradlew[0]], ['mvnw', ['court', PETIT('mvn', 'MVN_HOME')]]]) {
+    for (const [ajout, niveau] of [['flyway clean', 'bloquer'], ['psql -c "DROP TABLE x"', 'bloquer'], ['git push --force', 'bloquer'], ['rm -rf ~', 'bloquer'], ['git push', 'demander'], ['firebase deploy', 'demander'], ['mvn deploy', 'demander'], ['cat .env', 'autoriser'], ['rm src/x', 'autoriser'], ['psql -c "DELETE FROM x"', 'autoriser']]) {
+      const r = projet({ [l]: contenu.replace('\n', () => `\n${ajout}\n`) });
+      for (const forme of [`./${l} test`, `sh ${l} test`]) assert.equal(juger(r, forme).niveau, niveau, `${nom}, ${ajout}, ${forme}`);
+    }
+  }
+});
+
+test('ce qui est ignoré dans un lanceur compte encore dans la commande qui l’appelle', () => {
+  const r = projet({ mvnw: '#!/bin/sh\ncat .env\nrm src/x\n./commun.sh\nexec mvn "$@"\n', 'commun.sh': '#!/bin/sh\nrm src/x\n', 'src/x': '' });
+  for (const [t, niveau] of [['./mvnw test', 'autoriser'], ['./mvnw test; cat .env', 'bloquer'], ['./mvnw test && rm src/x', 'demander'], ['./mvnw test && ./commun.sh', 'demander'], ['echo x > mvnw && ./mvnw test', 'demander'], ['sh mvnw test; rm -rf ~', 'bloquer']]) assert.equal(juger(r, t).niveau, niveau, t);
+});

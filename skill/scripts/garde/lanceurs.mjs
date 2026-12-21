@@ -25,7 +25,7 @@ const sshValeur = (a) => lettreFinale(a, (l) => SSH_VALEUR.includes(l));
 // Lanceurs simples : sous-commandes à retirer (null : aucune) et options suivies d'une valeur.
 const SIMPLES = {
   bundle: { sous: ['exec'] }, poetry: { sous: ['run'] }, pipenv: { sous: ['run'] }, uv: { sous: ['run'], valeur: parmi('--with --python -p --project --directory --extra --group --env-file') },
-  corepack: { sous: null }, shx: { sous: null }, busybox: { sous: null },
+  corepack: { sous: null }, call: { sous: null }, shx: { sous: null }, busybox: { sous: null },
   'cross-env': { sous: null }, 'cross-env-shell': { sous: null }, dotenv: { sous: null, valeur: parmi('-e -v -c') }, 'env-cmd': { sous: null, valeur: parmi('-f --file -e --environments') },
 };
 
@@ -217,6 +217,26 @@ export function lireShell(nom, args) {
     if (/^[-+][a-zA-Z]*[oO]$|^--(rcfile|init-file|emulate)$/.test(args[i])) i += 1;
   }
   return args[i] && args[i] !== '-' ? { fichier: args[i], suite: args.slice(i + 1), source: false } : null;
+}
+
+// mvnw et gradlew sont l'outil lui-même : ./mvnw x, sh mvnw x, mvnw.cmd x et java -jar …/maven-wrapper.jar x valent mvn x.
+// Rend { nom, args, fichier } ou null. fichier : lanceur donné à un shell.
+const LANCEUR = /^\.?(mvnw|gradlew)(\.(cmd|bat))?$/i;
+const JAR_LANCEUR = /(?:^|[\\/])(maven|gradle)-wrapper\.jar$/;
+const CLASSE_LANCEUR = /^org\.(?:apache\.)?(maven|gradle)\.wrapper\.(?:Maven|Gradle)WrapperMain$/;
+export function lanceurJava(nom, args) {
+  const direct = LANCEUR.exec(nom);
+  if (direct) return { nom: direct[1].toLowerCase(), args, fichier: null };
+  const shell = lireShell(nom, args);
+  if (shell) {
+    const lance = LANCEUR.exec(shell.fichier.split(/[\\/]/).at(-1));
+    return lance && { nom: lance[1].toLowerCase(), args: shell.suite, fichier: lance[2] ? null : shell.fichier };
+  }
+  if (nom !== 'java') return null;
+  const i = args.findIndex((a, k) => CLASSE_LANCEUR.test(a) || (args[k - 1] === '-jar' && JAR_LANCEUR.test(a)));
+  if (i < 0) return null;
+  const [, outil] = CLASSE_LANCEUR.exec(args[i]) ?? JAR_LANCEUR.exec(args[i]);
+  return { nom: outil === 'maven' ? 'mvnw' : 'gradlew', args: [...args.slice(0, i).filter((a) => a.startsWith('-D')), ...args.slice(i + 1)], fichier: null };
 }
 
 // Contenu d'un script. null s'il est absent ou illisible, false s'il est trop grand. shebang : seulement si sa première ligne désigne un shell, sinon undefined.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { scanner } from '../skill/scripts/scan.mjs';
+import { parcourir, scanner } from '../skill/scripts/scan.mjs';
 import { init, verifier, chargerConfig } from '../skill/scripts/agentkit.mjs';
 import { migrer, correspond } from '../skill/scripts/politique.mjs';
 
@@ -167,14 +167,49 @@ test('une commande déjà validée d’un module couvert par son parent n’est 
 
 test('fichiers Java qui contiennent souvent des mots de passe : relevés par leur nom, sans être ouverts', () => {
   const r = projet({
-    ...MAVEN, 'coeur/src/application-dev.properties': '', 'coeur/src/application-development.yaml': '', 'settings.xml': '', '.mvn/settings.xml': '', 'db/liquibase.properties': '', 'db/flyway.conf': '', 'db/flyway.toml': '',
+    ...MAVEN, 'coeur/src/application-dev.properties': '', 'coeur/src/application-dev-eu.yaml': '', 'settings.xml': '', '.mvn/settings.xml': '', 'db/liquibase.properties': '', 'db/flyway.conf': '', 'db/flyway.toml': '',
     'api/src/main/resources/application.yml': '', 'api/src/main/resources/application-prod.yml': '', 'target/classes/application-local.yml': '', 'src/application-local.java': '',
   });
   const s = scanner(r);
   assert.deepEqual(s.sensibles.map((x) => `${x.chemin} ${x.motif}`).sort(), [
-    '.mvn/settings.xml **/settings.xml', 'api/src/main/resources/application-local.yml **/application-local*.yml', 'coeur/src/application-dev.properties **/application-dev*.properties', 'coeur/src/application-development.yaml **/application-dev*.yaml',
+    '.mvn/settings.xml **/settings.xml', 'api/src/main/resources/application-local.yml **/application-local.*', 'coeur/src/application-dev-eu.yaml **/application-dev-*', 'coeur/src/application-dev.properties **/application-dev.*',
     'db/flyway.conf **/flyway.conf', 'db/flyway.toml **/flyway.toml', 'db/liquibase.properties **/liquibase.properties', 'settings.xml **/settings.xml',
   ]);
   for (const { chemin, motif } of s.sensibles) assert.ok(correspond(motif, chemin), chemin);
   assert.doesNotMatch(JSON.stringify(s), /factice/);
+});
+
+test('fichiers sensibles des dossiers cachés : relevés, sans y chercher de modules ni de .env', () => {
+  const r = projet({ ...NODE, '.github/settings.xml': '', '.circleci/a/flyway.conf': '', '.github/package.json': '{"scripts":{"test":"x"}}', '.github/pom.xml': '', '.github/.env': '', '.git/settings.xml': '', '.gradle/settings.xml': '', '.cache/x/settings.xml': '', '.github/node_modules/settings.xml': '' });
+  const s = scanner(r);
+  assert.deepEqual(s.sensibles.map((x) => x.chemin).sort(), ['.circleci/a/flyway.conf', '.github/settings.xml']);
+  assert.deepEqual([s.modules.map((m) => m.dossier), s.secrets, Object.keys(s.commandes).sort()], [['.'], [], ['install', 'test']]);
+  const { config, infos } = init(r, ['claude']);
+  assert.deepEqual(config.gardeFous.chemins.map((c) => c.motif), ['**/flyway.conf', '**/settings.xml']);
+  assert.match(infos.join('\n'), /^2 fichiers contiennent souvent/m);
+});
+
+test('dossiers cachés : le nombre de dossiers parcourus est borné et n’empêche pas de trouver les modules', () => {
+  const r = projet({ ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`.a/${i}/x`, ''])), 'api/pom.xml': '' });
+  const { dossiers, illisibles } = parcourir(r, 10);
+  assert.deepEqual(dossiers.map((d) => d.rel), ['', 'api']);
+  assert.deepEqual(illisibles, ['au-delà de 10 dossiers cachés']);
+});
+
+test('motifs des fichiers de configuration locale : ni application-device ni application-development', () => {
+  const r = projet({ 'a/application-dev.yml': '', 'a/application-dev-eu.properties': '', 'a/application-local.yaml': '', 'a/application-local-x.yml': '', 'a/application-device.yml': '', 'a/application-development.yml': '', 'a/application-localisation.yml': '' });
+  const { sensibles } = scanner(r); const motifs = [...new Set(sensibles.map((s) => s.motif))].sort();
+  assert.deepEqual(motifs, ['**/application-dev-*', '**/application-dev.*', '**/application-local-*', '**/application-local.*']);
+  assert.equal(sensibles.length, 4);
+  for (const n of ['device', 'development', 'localisation']) assert.ok(!motifs.some((m) => correspond(m, `a/application-${n}.yml`)), n);
+});
+
+test('Maven : deux parents qui se citent l’un l’autre laissent les commandes de l’un d’eux', () => {
+  assert.deepEqual(noms(projet({ 'a/pom.xml': pom('../b'), 'b/pom.xml': pom('../a', 'c'), 'b/c/pom.xml': '' })), ['a:build', 'a:test']);
+});
+
+test('une commande couverte n’excuse que le fichier du module, pas une autre source', async () => {
+  const r = projet(MAVEN); init(r, ['claude']);
+  regler(r, (c) => { c.commandes['api:build'] = { commande: 'npm run build', source: 'api/package.json', dossier: 'api', statut: 'valide' }; });
+  assert.match((await verifier(r)).erreurs.join('\n'), /commande api:build introuvable dans api\/package\.json/);
 });

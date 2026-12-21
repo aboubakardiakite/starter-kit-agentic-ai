@@ -36,6 +36,18 @@ export function correspond(motif, chemin) {
   return suit(jetons, [...chemin], true);
 }
 
+const ACCOLADES_MAX = 64;
+// « a.{b,c} » → a.b et a.c, comme le shell. Au-delà de la limite, les mots restants sont rendus tels quels.
+export function developperAccolades(mot) {
+  if (mot.length > 4096) return [mot];
+  const finis = []; const reste = [mot];
+  while (reste.length) {
+    const m = reste.pop(); const liste = finis.length + reste.length < ACCOLADES_MAX && /\{([^{}]*,[^{}]*)\}/.exec(m);
+    if (!liste) finis.push(m); else for (const choix of liste[1].split(',')) reste.push(m.slice(0, liste.index) + choix + m.slice(liste.index + liste[0].length));
+  }
+  return finis;
+}
+
 // Motif sur un texte entier, `*` = n'importe quoi. « npm publish * » couvre aussi « npm publish ».
 export function correspondTexte(motif, texte) {
   if (motif.endsWith(' *') && texte === motif.slice(0, -2)) return true;

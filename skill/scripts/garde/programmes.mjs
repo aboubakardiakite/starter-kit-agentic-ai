@@ -83,7 +83,7 @@ const DEPLOIE = [
   /^(firebase|netlify|fly|flyctl|cdk|sam|serverless|sls|wrangler|eb|convex|railway|supabase|cap|kamal|gradle|gradlew|mvn|mvnw|ant|turbo|nx|lerna|fastlane|eas|ng|docker stack) ([^ ]+ )*?([^ :_-]+[:_-])?deploy([:_-][^ ]*)?( |$)/,
   /^(railway up|amplify push|pulumi (up|update|destroy)|(cdk|sam|serverless|sls) (destroy|remove|delete)|eas (submit|update)|surge|gh-pages|heroku container:release)\b/,
   /^(terraform|tofu|terragrunt) (run-all )?(apply|destroy|import|taint|untaint|state (rm|mv|push))\b/, /^helm (install|upgrade|uninstall|delete|rollback)\b/,
-  /^(twine upload|gem push|dotnet nuget push|docker (image )?push|docker compose push)\b/,
+  /^quarkus image push\b/, /^(twine upload|gem push|dotnet nuget push|docker (image )?push|docker compose push)\b/,
   /^gh workflow run (.*[-_. /])?(deploy|release|publish|prod)/i,
 ];
 // Règle générale : `deploy` ou `publish` en sous-commande, sauf pour les programmes dont les arguments sont des noms, des textes ou des chemins.
@@ -178,6 +178,6 @@ export function classer(nomRecu, args, appel, entreeFichier) {
     resultat.push(['base-suppression', `commande ${nom} qui supprime ou recrée la base`]);
   } else if (baseJava || BASE_MODIFIEE.some((r) => r.test(signature))) resultat.push(['base-modification', `commande ${nom} qui modifie la base`]);
   if (/^(gh|glab) ((pr|mr) merge|repo (delete|sync)|release (create|delete|upload))\b/.test(signature)) resultat.push(['push', `commande ${nom} qui modifie le dépôt distant`]);
-  if (livreJava(nom, demandes) || deploie(nom, args, signature, positionnels)) resultat.push(['deploiement', `commande ${nom} qui déploie, publie ou modifie un service en ligne`]);
+  if (livreJava(nom, demandes, args) || deploie(nom, demandes ?? args, signature, positionnels)) resultat.push(['deploiement', `commande ${nom} qui déploie, publie ou modifie un service en ligne`]);
   return resultat;
 }

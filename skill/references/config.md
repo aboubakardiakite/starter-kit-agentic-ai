@@ -28,7 +28,7 @@
 - `origine` : `utilisateur`, un fichier, ou `supposition de l'IA`.
 - `niveau`, partout : `bloquer`, `demander` ou `autoriser`. Un nom ou un niveau mal écrit arrête `brouillon`.
 - `gardeFous.familles` : `suppression`, `suppression-hors-projet`, `push`, `push-force`, `base-modification`, `base-suppression`, `deploiement`, `secrets`, `mcp`, `protection`. Une famille absente est inactive. `init` les propose une seule fois : `base-…` selon le scan, les autres toujours.
-- `gardeFous.chemins` : règles personnelles, `motif` relatif à la racine (`*` et `**` acceptés). À la création, `init` y ajoute au niveau `bloquer` les fichiers Java qui contiennent souvent des mots de passe (`application-local*`, `application-dev*`, `settings.xml`, `liquibase.properties`, `flyway.conf`, `flyway.toml`), trouvés par leur nom. Changer `niveau` ou retirer la ligne suffit à lever la règle.
+- `gardeFous.chemins` : règles personnelles, `motif` relatif à la racine (`*` et `**` acceptés). À la création, `init` y ajoute au niveau `bloquer` les fichiers Java qui contiennent souvent des mots de passe (`application-local.*`, `application-local-*`, `application-dev.*`, `application-dev-*`, `settings.xml`, `liquibase.properties`, `flyway.conf`, `flyway.toml`), trouvés par leur nom. Changer `niveau` ou retirer la ligne suffit à lever la règle.
 - `gardeFous.commandes` : règles personnelles sur le texte d'une commande, ex. `{ "motif": "npm publish *", "niveau": "bloquer" }`.
 - `gardeFous.mcpLecture` : noms des outils MCP sans effet, que l'utilisateur a déclarés lui-même.
 - `gardeFous.parOutil` : niveau différent pour une IA, ex. `{ "codex": { "mcp": "autoriser" } }`.

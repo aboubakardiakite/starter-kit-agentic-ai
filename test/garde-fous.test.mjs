@@ -1302,7 +1302,7 @@ const JAVA = {
   'api/pom.xml': '<project/>', 'coeur/pom.xml': '<project/>', 'base/pom.xml': '<project/>',
   'api/src/main/resources/application-local.yml': 'motdepasse: factice', 'coeur/src/main/resources/application-local.yml': '', 'settings.xml': '',
 };
-const REGLES_JAVA = [{ motif: '**/application-local*.yml', niveau: 'bloquer' }, { motif: '**/settings.xml', niveau: 'bloquer' }];
+const REGLES_JAVA = [{ motif: '**/application-local.*', niveau: 'bloquer' }, { motif: '**/settings.xml', niveau: 'bloquer' }];
 const bash = (r, ia, command) => decision(r, ia, ia === 'copilot' ? 'bash' : 'Bash', ia === 'copilot' ? JSON.stringify({ command }) : { command });
 
 test('projet Java : règles proposées à la création, montrées, puis appliquées par chaque IA', async () => {
@@ -1311,8 +1311,8 @@ test('projet Java : règles proposées à la création, montrées, puis appliqu�
   assert.deepEqual(config.gardeFous.chemins, REGLES_JAVA);
   assert.deepEqual(Object.keys(config.commandes).sort(), ['build', 'test']);
   const message = infos.find((i) => /souvent des mots de passe/.test(i));
-  assert.match(message, /^3 fichiers .*sans être ouverts.*\*\*\/application-local\*\.yml.*\*\*\/settings\.xml.*gardeFous\.chemins/);
-  assert.match(kit(r, 'brouillon').stdout, /Règle personnelle, chemin \*\*\/application-local\*\.yml : bloquer/);
+  assert.match(message, /^3 fichiers .*sans être ouverts.*\*\*\/application-local\.\*.*\*\*\/settings\.xml.*gardeFous\.chemins/);
+  assert.match(kit(r, 'brouillon').stdout, /Règle personnelle, chemin \*\*\/application-local\.\* : bloquer/);
   poser(r);
   for (const ia of TOUS) {
     assert.equal(bash(r, ia, 'cat api/src/main/resources/application-local.yml'), 'deny', ia);
@@ -1322,7 +1322,7 @@ test('projet Java : règles proposées à la création, montrées, puis appliqu�
   }
   const v = await verifier(r);
   assert.deepEqual(v.erreurs, []);
-  assert.match(v.alertes.join('\n'), /chemin \*\*\/application-local\*\.yml n’est pas simulée \(motif avec joker\)/);
+  assert.match(v.alertes.join('\n'), /chemin \*\*\/application-local\.\* n’est pas simulée \(motif avec joker\)/);
 });
 
 test('projet Java déjà configuré : les fichiers sont signalés, aucune règle n’est ajoutée', () => {
@@ -1331,7 +1331,7 @@ test('projet Java déjà configuré : les fichiers sont signalés, aucune règle
   regler(r, (c) => { c.gardeFous.chemins = [REGLES_JAVA[1]]; });
   const { config, infos } = init(r);
   assert.deepEqual(config.gardeFous.chemins, [REGLES_JAVA[1]]);
-  assert.match(infos.join('\n'), /^2 fichiers .*mots de passe.*Aucune règle n’a été ajoutée.*\*\*\/application-local\*\.yml/m);
+  assert.match(infos.join('\n'), /^2 fichiers .*mots de passe.*Aucune règle n’a été ajoutée.*\*\*\/application-local\.\*/m);
   regler(r, (c) => { c.secretsIgnores = ['api/src/main/resources/application-local.yml']; });
   assert.match(init(r).infos.join('\n'), /^1 fichier contient souvent/m);
   const v1 = projet({ ...JAVA, '.agentkit/config.json': JSON.stringify({ version: 1, outils: ['claude'], interdits: [] }) });

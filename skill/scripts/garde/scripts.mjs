@@ -11,7 +11,7 @@ const NOM_DEPLOIEMENT = /(^|[:_-])deploy([:_-]|$)/i;
 
 // Juge des textes une seule fois par situation, 5 niveaux au plus. Rend le contexte du dernier texte jugé.
 function jugerContenu(juge, cle, textes, ctx, suite) {
-  const situation = [cle, ctx.principal, ...ctx.dossiers, ctx.inconnu, ctx.distant, juge.secondaire, ...suite].join('\0');
+  const situation = [cle, ctx.principal, ...ctx.dossiers, ctx.inconnu, ctx.distant, juge.secondaire, juge.lanceur, ...suite].join('\0');
   if (juge.scripts.has(situation)) return ctx;
   juge.scripts.add(situation);
   let fin = ctx;
@@ -62,7 +62,13 @@ function estInstalle(juge, programme, dossiers) {
 }
 
 // bash x.sh, source x.sh, ./x.sh, et ./x si sa première ligne désigne un shell.
-export function jugerFichiersLances(juge, nom, args, ctx) {
+// lanceur : réponse de lanceurJava(). Ses arguments sont jugés comme ceux de l'outil, son contenu à part.
+export function jugerFichiersLances(juge, nom, args, ctx, lanceur) {
+  if (lanceur) {
+    ctx.programmes ??= cheminsEcrits(ctx.texte);
+    for (const c of lanceur.fichier ? [lanceur.fichier] : ctx.programmes.get(nom) ?? []) { juge.examiner(c, {}, ctx); jugerFichierLance(juge, c, [], ctx, { lanceur: true }); }
+    return;
+  }
   const lance = lireShell(nom, args);
   if (lance) {
     // <(…) et /dev/stdin ne sont pas des fichiers : le découpage signale déjà le doute.
@@ -77,7 +83,7 @@ export function jugerFichiersLances(juge, nom, args, ctx) {
 }
 
 // exige : un script illisible fait demander. shebang : ne le lire que s'il commence par #!…sh.
-function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = false, shebang = false }) {
+function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = false, shebang = false, lanceur = false }) {
   if (juge.verdict.niveau === 'bloquer') return;
   const illisible = (pourquoi) => juge.incertain(`Script ${nomAffiche(fichier)} ${pourquoi}`);
   if (ctx.machine) { if (exige) illisible('lancé sur une autre machine'); return; }
@@ -104,7 +110,9 @@ function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = 
     juge.budget.caracteres -= texte.length;
     if (ctx.scripts >= SCRIPTS_MAX) { juge.depasser('Trop de scripts qui s’appellent entre eux'); return; }
     if (juge.budget.caracteres < 0) { juge.depasser('Trop de scripts à analyser'); return; }
+    const avant = juge.lanceur; juge.lanceur ||= lanceur;
     const fin = jugerContenu(juge, abs, [situer(texte, path.dirname(abs), source)], { ...ctx, principal: d ?? ctx.principal }, suite);
+    juge.lanceur = avant;
     if (d === ctx.principal) apres = fin;
   });
   if (!trouve && exige) {
