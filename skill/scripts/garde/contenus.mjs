@@ -2,7 +2,7 @@
 import { citePersonnel, nomModele } from './chemins.mjs';
 import { sansFichiersUtilises } from './java.mjs';
 import { developperAccolades } from './motifs.mjs';
-import { INTERPRETES, finOptions, lireGit, parmi } from './programmes.mjs';
+import { CLIENTS, INTERPRETES, finOptions, lireGit, parmi } from './programmes.mjs';
 
 // Programmes qui affichent leurs arguments, ou ne regardent que les noms et les droits des fichiers.
 const SANS_CONTENU = parmi('echo printf write-output write-host export declare typeset local readonly unset set alias type which where man basename dirname ls dir tree stat test [ [[ realpath readlink du mkdir chmod chown exit return true false kill sleep ps : test-path get-childitem gci');
@@ -176,4 +176,20 @@ export function neFaitQueLire(nom, args) {
   if (nom === 'find') return !args.some((a) => /^-(exec|execdir|ok|okdir|delete|fprint)/.test(a));
   if (/^g?sed$/.test(nom)) return !args.some((a) => EN_PLACE.test(a));
   return AFFICHEURS(nom);
+}
+
+// Commande envoyée par ssh qui laisse l'autre machine telle quelle. Tout ce qui n'est pas reconnu ici compte comme un changement.
+const CONSULTE = parmi('cd pwd true false : exit sleep export set ps top htop df free uptime uname whoami id printenv journalctl last w who ss netstat lsof ping nproc lscpu lsblk md5sum sha256sum shasum zcat zgrep vmstat iostat for while');
+const CONSULTE_SOUS = [
+  /^systemctl (status|is-active|is-enabled|is-failed|list-\S+|show|cat)\b/, /^service \S+ status$/, /^(docker|podman) (ps|logs|images|inspect|stats|top|version|info|port|diff|(image|container|volume|network) (ls|list|inspect))\b/, /^(docker compose|docker-compose) (ps|logs|config|ls|images|top|version)\b/,
+  /^kubectl (get|describe|logs|top|version|explain|api-resources|cluster-info|rollout (status|history))\b/, /^git (log|show|diff|status|blame|ls-files|grep|shortlog|rev-parse|describe|remote( -v)?$)/, /^(hostname|date)( [+-]\S+)?$/,
+];
+const CURL_ECRIT = /^(-[a-zA-Z]*[XdFToOK]|--(request|data|form|upload|output|remote-name|json|config))/;
+export function consulte(nom, args) {
+  if (args.length === 1 && /^(--version|-v|-V|--help|version)$/.test(args[0])) return true;
+  if (nom === 'git') return CONSULTE_SOUS.some((r) => r.test(['git', lireGit(args).sous, ...lireGit(args).reste].join(' ')));
+  if (nom === 'curl') return !args.some((a) => CURL_ECRIT.test(a));
+  if (/^[gm]?awk$/.test(nom)) return !/system|getline|[|>]/.test(args.join(' '));
+  // Un client SQL a ses propres règles, qui demandent déjà pour une requête inconnue ou qui modifie.
+  return CONSULTE(nom) || CLIENTS(nom) || neFaitQueLire(nom, args) || CONSULTE_SOUS.some((r) => r.test([nom, ...args.filter((a, i) => i > 0 || !a.startsWith('-'))].join(' ')));
 }

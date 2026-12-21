@@ -13,7 +13,7 @@ const OUTILS_BASE = {
 // Objectifs et tâches qui publient ou déploient ; `deploy` relève de la règle générale.
 const LIVRE = {
   mvn: /^(release:(perform|prepare(-with-pom)?)|jib:build|docker:push)$/i,
-  gradle: /^(jib|publish(?!\w*ToMavenLocal$)\w*|artifactoryPublish)$/,
+  gradle: /^(jib|publish(?!\w*ToMavenLocal$)\w*|artifactoryPublish|release)$/,
 };
 
 // Propriétés dont l'effet compte, quel que soit l'objectif. Clés comparées sans ponctuation : quarkus.flyway.clean-at-start vaut QUARKUS_FLYWAY_CLEAN_AT_START.

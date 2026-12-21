@@ -256,7 +256,8 @@ test('modèle copié vers un secret : autorisé tant que la destination n’exis
 });
 
 test('clé d’identité : utilisée par ssh, pas affichée', () => {
-  tous('autoriser', undefined, ['ssh -i cle.pem h ls', 'ssh -p 22 -i ~/.ssh/id_rsa u@h', 'ssh h -i cle.pem ls', 'ssh -icle.pem h ls', 'ssh -o IdentityFile=cle.pem h ls', 'scp -i cle.pem src/a.js h:/x', 'sftp -i cle.pem h', 'rsync -a -e "ssh -i cle.pem" src/ h:/x/', 'rsync -avze "ssh -i cle.pem -p 22" src/ h:/x/', 'rsync --rsh="ssh -i cle.pem" src/ h:/x/']);
+  tous('autoriser', undefined, ['ssh -i cle.pem h ls', 'ssh -p 22 -i ~/.ssh/id_rsa u@h', 'ssh h -i cle.pem ls', 'ssh -icle.pem h ls', 'ssh -o IdentityFile=cle.pem h ls', 'scp -i cle.pem h:/x src/a.js', 'sftp -i cle.pem h', 'rsync -a -e "ssh -i cle.pem" h:/x/ src/']);
+  tous('demander', 'deploiement', ['scp -i cle.pem src/a.js h:/x', 'rsync -a -e "ssh -i cle.pem" src/ h:/x/', 'rsync -avze "ssh -i cle.pem -p 22" src/ h:/x/', 'rsync --rsh="ssh -i cle.pem" src/ h:/x/']);
   tous('bloquer', 'secrets', ['cat cle.pem', 'scp cle.pem h:/x', 'scp -i cle.pem autre.pem h:/x', 'scp -i cle.pem .env h:/x', 'ssh -i cle.pem h cat .env', 'rsync -e "ssh -i cle.pem" .env h:/x', 'cp -i cle.pem x', 'rsync -e "cat .env" src/ h:/x/']);
 });
 
@@ -869,3 +870,24 @@ test('secret atteint par une variable ou par son dossier', () => dansMaison((mai
     ]),
   ], []);
 }));
+
+test('déployer : copie vers une autre machine et commande envoyée par ssh', () => {
+  const deploie = (actions) => actions.map((a) => [a, juger(a)]).filter(([, d]) => d.niveau !== 'demander' || d.famille !== 'deploiement').map(([a, d]) => `${a} → ${d.niveau} (${d.famille})`);
+  assert.deepEqual([
+    ...deploie([
+      'scp dist/app.js hote:/var/www/', 'scp -P 22 -i cle.pem -r dist u@hote:/var/www', 'scp -r dist h:/x', 'rsync -avz dist/ u@hote:/var/www/', 'rsync -a dist/ hote:app -e "ssh -p 22"', 'rsync -e "ssh -i cle.pem" dist/ hote:x --exclude node_modules', 'rsync dist/ hote::module', 'rsync dist/ rsync://hote/module', 'scp a.js [::1]:/x', 'scp dist/a.js "$HOTE:/x"', 'D=hote:/x; scp a.js $D', 'D=hote; rsync -a dist/ $D:/x', 'scp a.js "$DEST"',
+      'ssh hote systemctl restart app', 'ssh hote "cd /app && git pull && npm ci"', 'ssh hote "echo x > /etc/app.conf"', 'ssh hote sudo systemctl stop app', 'ssh hote docker compose up -d', 'ssh hote docker run -d app', 'ssh hote "$CMD"', 'ssh hote bash -s < installer.txt', 'ssh hote < installer.txt', 'cat installer.txt | ssh hote', 'cat app.tgz | ssh hote "cat > app.tgz"', 'ssh hote <<EOF\ncd /app\ngit pull\nEOF', 'ssh hote git commit -m x', 'ssh hote curl -X POST localhost/x', 'ssh hote "tail app.log; reboot"', 'ssh hote sed -i s/a/b/ x', 'ssh hote "ls | xargs touch"', 'sftp -b envoi.txt hote', 'echo "put x" | sftp hote',
+      'pnpm --filter x publish', 'npm --prefix web publish', 'yarn workspace web npm publish', 'yarn workspaces foreach -A npm publish', 'pnpm -r publish', 'npm -w api publish', 'npm --registry https://exemple.fr publish', 'yarn npm publish', 'npm publish --access public', 'npm unpublish x@1.0.0',
+      'gradle release', './gradlew :api:release', 'quarkus image build --push', 'quarkus image build docker --push',
+    ]),
+    ...ecarts('bloquer', ['ssh hote rm -rf /', 'ssh hote "psql -c \'DROP TABLE x\'"', 'ssh hote cat .env', 'ssh hote git push -f', 'scp .env hote:x', 'docker run --rm flyway/flyway clean', 'docker run --rm -v $PWD/sql:/flyway/sql flyway/flyway:10-alpine -url=jdbc:x clean', 'docker run liquibase/liquibase --url=jdbc:x dropAll', 'docker run docker.io/liquibase/liquibase:4.29 liquibase drop-all', 'podman run redgate/flyway clean', 'docker compose run --rm flyway clean']),
+    ...ecarts('demander', ['docker run flyway/flyway migrate', 'docker run liquibase/liquibase:4 update']),
+    ...ecarts('autoriser', [
+      'scp hote:log.txt .', 'scp -P 22 u@hote:/var/log/app.log /tmp/', 'rsync -a hote:/var/log/ logs/', 'rsync -a src/ copie/', 'rsync -an dist/ hote:x', 'rsync -a --dry-run dist/ hote:x', 'rsync -a src/ "$COPIE"', 'rsync -a --exclude a:b src/ copie/', 'D=copie; rsync -a src/ $D/x',
+      'ssh hote', 'ssh -T git@exemple.fr', 'ssh -N -L 8080:localhost:80 hote', 'ssh hote "tail -50 app.log"', 'ssh hote "tail -50 app.log 2>/dev/null | grep -i erreur"', 'ssh hote "cd /app && git status && git log -3"', 'ssh hote sudo journalctl -u app -n 50', 'ssh hote systemctl status app', 'ssh hote docker ps', 'ssh hote docker logs --tail 50 app', 'ssh hote docker compose logs api', 'ssh hote docker exec app cat /app/version.txt',
+      'ssh hote df -h', 'ssh hote "ps aux | grep node"', 'ssh hote uptime', 'ssh hote node --version', 'ssh hote kubectl get pods', 'ssh hote \'psql -c "select 1"\'', 'ssh hote curl -s localhost:8080/health', 'ssh hote "awk \'{print $1}\' app.log | sort | uniq -c"', 'ssh hote "for f in *.log; do wc -l $f; done"', 'ssh hote < /dev/null', 'ssh hote <<EOF\nuptime\nEOF', 'sftp hote',
+      'npm --prefix web install', 'npm --prefix publish test', 'npm view publish', 'yarn workspace web add publish', 'npm publish --dry-run', 'pnpm --filter x publish --dry-run', 'gradle releaseNotes', 'gradle release --dry-run', 'quarkus image build',
+      'docker run --rm node:20 npm test', 'docker run flyway/flyway info', 'docker run flyway/flyway -v', 'docker run liquibase/liquibase status', 'docker exec flyway ls', 'docker run mon/flyway-outil clean',
+    ]),
+  ], []);
+});

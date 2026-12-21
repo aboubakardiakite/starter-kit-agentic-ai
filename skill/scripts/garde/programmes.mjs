@@ -39,7 +39,7 @@ export function lireDocker(nom, args) {
 
 // --- SQL ---
 
-const CLIENTS = parmi('psql mysql mariadb sqlite3 sqlcmd mongosh mongo pgcli mycli litecli cockroach clickhouse-client duckdb cqlsh bq');
+export const CLIENTS = parmi('psql mysql mariadb sqlite3 sqlcmd mongosh mongo pgcli mycli litecli cockroach clickhouse-client duckdb cqlsh bq');
 const SQL_DETRUIT = /\b(drop|truncate)\s+[\w"[`]|\bdropDatabase\b|\.drop(Collection|Index|Indexes)?\s*\(/i;
 const SQL_MODIFIE = new RegExp([
   /(^|[;(])\s*(delete|update|insert|alter|create|merge|replace|grant|revoke|call|do|exec|execute|copy|rename|vacuum|reindex|load|refresh)\s/,
@@ -120,6 +120,28 @@ export function classerCibles(nom, args) {
 const KUBECTL = parmi('apply create delete replace patch scale autoscale edit set drain cordon uncordon taint annotate label expose run');
 const VERCEL_LECTURE = parmi('dev build env ls list link logs login logout whoami inspect pull project projects teams switch help domains dns certs git init');
 const KUBECTL_VALEUR = parmi('-n --namespace --context --kubeconfig --cluster --user -s --server');
+// Options de npm, pnpm, yarn et bun suivies d'une valeur.
+export const GESTIONNAIRE_VALEUR = parmi('--prefix -C --dir --cwd -w --workspace --filter -F --loglevel --reporter --config --registry --userconfig --cache --tag --access --otp');
+function publiePaquet(nom, args) {
+  const valeur = nom === 'pnpm' ? (a) => a !== '-w' && GESTIONNAIRE_VALEUR(a) : GESTIONNAIRE_VALEUR;
+  let mots = args.slice(finOptions(args, valeur));
+  if (nom === 'yarn' && mots[0] === 'workspace') mots = mots.slice(2);
+  if (nom === 'yarn' && mots[0] === 'workspaces') mots = mots.slice(Math.max(0, mots.indexOf('npm')));
+  if (nom === 'yarn' && mots[0] === 'npm') mots = mots.slice(1);
+  return /^(un)?publish$/.test(mots[0]);
+}
+
+// Copie dont la destination est une autre machine : hote:chemin, hote::module, rsync://hote. Sous Windows, « c: » est un disque.
+const COPIE_VALEUR = { scp: /^-[a-zA-Z0-9]*[cDFiJloPSX]$/, rsync: /^(-[a-zA-Z]*[efBTM]|--(rsh|rsync-path|exclude|include|filter|exclude-from|include-from|files-from|log-file|bwlimit|port|password-file|timeout|partial-dir|temp-dir|backup-dir|suffix|chmod|chown|out-format|info|max-size|min-size|link-dest|compare-dest|copy-dest))$/ };
+const estDistant = (mot) => /^(rsync|scp):\/\/|^\[[\da-f:.]+\]:|^[^/\\:]+:/i.test(mot) && !(process.platform === 'win32' && /^[a-z]:/i.test(mot));
+function copieAilleurs(nom, args) {
+  const mots = args.filter((a, i) => !/^-./.test(a) && !COPIE_VALEUR[nom].test(args[i - 1] ?? ''));
+  if (mots.length < 2 || (nom === 'rsync' && args.some((a) => /^-[a-zA-Z]*n/.test(a)))) return false;
+  const cible = mots.at(-1);
+  // scp ne sert qu'entre machines : si aucune source n'est ailleurs, une destination inconnue l'est.
+  return estDistant(cible) || (nom === 'scp' && /^[$`]/.test(cible) && !mots.slice(0, -1).some((m) => estDistant(m) || /^[$`]/.test(m)));
+}
+
 const FICHIER_DEPLOIEMENT = /(^|[-_.])deploy([-_.]|$)/i;
 const ESSAI = /^--dry-?run(=(client|server|true))?$/;
 export const INTERPRETES = /^(node|nodejs|deno|bun|tsx|ts-node|python[\d.]*|py|ruby|perl|php|bash|sh|zsh|dash|ksh|ash|fish)$/;
@@ -138,7 +160,9 @@ function deploie(nom, args, signature, positionnels) {
   if (/^(aws|gcloud|az)$/.test(nom)) return changeNuage(nom, args);
   if (nom === 'semantic-release') return !args.some((a) => /^(-d|-v|--version|-h)$/.test(a));
   if (nom === 'ansible-playbook') return !args.some((a) => /^(-C|--check|--syntax-check|--list-\w+|--version)$/.test(a));
-  if (/^(npm|pnpm|yarn|bun)$/.test(nom)) return positionnels[0] === 'publish' || (nom === 'yarn' && positionnels[1] === 'publish');
+  if (/^(npm|pnpm|yarn|bun)$/.test(nom)) return publiePaquet(nom, args);
+  if (nom === 'scp' || nom === 'rsync') return copieAilleurs(nom, args);
+  if (nom === 'quarkus' && args[0] === 'image' && args.some((a) => /^--push(=true)?$/.test(a))) return true;
   if (signature.startsWith('docker ') && /^docker (compose |buildx |image )?(build|bake)\b/.test(signature) && args.some((a) => /^--push(=true)?$/.test(a))) return true;
   if (!ARGUMENTS_LIBRES(nom) && args.filter((a) => !a.startsWith('-')).slice(0, 2).some((m) => SOUS_COMMANDE.test(m) && !/^-/.test(args[args.indexOf(m) - 1] ?? ''))) return true;
   return DEPLOIE.some((r) => r.test(signature));
@@ -160,6 +184,7 @@ export function classer(nomRecu, args, appel, entreeFichier) {
   if (args.at(-1) === '--help' && !args.includes('--')) return [];
   if (nom === 'git') return classerGit(args);
   if (CLIENTS(nom)) { const r = classerSql(nom, args, appel, entreeFichier); return r ? [r] : []; }
+  if (nom === 'sftp' && (args.some((a) => /^-[a-zA-Z0-9]*b/.test(a)) || appel.entree || appel.entreeInconnue)) return [['deploiement', 'commandes sftp envoyées à une autre machine']];
   const docker = lireDocker(nom, args);
   const demandes = objectifs(nom, args);
   const base = docker ? ['docker', ...(docker.compose ? ['compose'] : []), docker.sous, ...docker.reste] : [nom, ...args];

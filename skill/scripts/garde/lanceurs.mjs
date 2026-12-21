@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { correspondTexte } from './motifs.mjs';
-import { finOptions, lireDocker, parmi } from './programmes.mjs';
+import { GESTIONNAIRE_VALEUR, finOptions, lireDocker, parmi } from './programmes.mjs';
 import { existe, lireOrdinaire, racineDepot, tropGros } from './chemins.mjs';
 
 const JAMAIS = () => false;
@@ -63,7 +63,9 @@ export function deballer(nom, args, entree = '') {
     const { reste } = docker; const i = finOptions(reste, dockerValeur);
     const k = reste.slice(0, i).findIndex((a) => a.startsWith('--entrypoint'));
     const entree0 = k < 0 ? [] : [reste[k].split('=')[1] ?? reste[k + 1]];
-    const mots = [...entree0, ...reste.slice(i + 1)];
+    // L'image de Flyway ou de Liquibase, ou le service du même nom, reçoit directement ses arguments : docker run flyway/flyway clean
+    const outil = docker.sous === 'run' && k < 0 ? /(?:^|\/)(flyway|liquibase)(?:[:@].*)?$/.exec(reste[i] ?? '')?.[1] : undefined;
+    const mots = [...entree0, ...(outil && reste[i + 1] !== outil ? [outil] : []), ...reste.slice(i + 1)];
     return { avant: reste.slice(0, i), texte: enTexte(mots), distant: true };
   }
   if (nom === 'kubectl' && args.includes('exec')) {
@@ -105,7 +107,6 @@ export function deballer(nom, args, entree = '') {
 
 // --- Scripts de package.json ---
 
-const GESTIONNAIRE_VALEUR = parmi('--prefix -C --dir --cwd -w --workspace --filter -F --loglevel --reporter --config');
 const RACCOURCIS = { t: 'test', tst: 'test', test: 'test', start: 'start', stop: 'stop', restart: 'restart' };
 // Sous-commandes qui ne sont pas des scripts. Pour npm, tout ce qui n'est ni `run` ni un raccourci.
 const INTERNES = {

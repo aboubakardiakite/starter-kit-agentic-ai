@@ -5,8 +5,8 @@ import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
 import { developper, dossierRegenerable, dossierSecret, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { creerValeurs, definitions, effetsProprietes, motsMavenArgs, nomsTransmis, outilJava, remplacerObjectifs } from './java.mjs';
-import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
-import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
+import { INTERPRETES, classer, classerCibles, lireDocker, lireGit, parmi } from './programmes.mjs';
+import { commandeRsync, consulte, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lanceurJava, lireScript, resoudreDossiers } from './lanceurs.mjs';
 import { jugerFichiersLances, jugerScript } from './scripts.mjs';
 import { ouvreListeSecrete, textesDouteux } from './doutes.mjs';
@@ -66,6 +66,12 @@ const CHANGE_DOSSIER = parmi('cd chdir pushd popd set-location sl push-location'
 const SUPPRIME = parmi('rm rmdir unlink shred srm rimraf del erase rd remove-item ri truncate');
 const AFFICHE_ENV = parmi('get-childitem gci dir ls get-item gi');
 const plier = process.platform === 'linux' ? (x) => x : (x) => x.toLowerCase(); // casse ignorée par les disques Windows et macOS
+
+// Ce que vaut un mot qui commence par une variable définie dans la commande.
+function valeursConnues(mot, ctx) {
+  const [, nom, suite] = (!ctx.litteral && /^\$\{?(\w+)\}?(.*)$/s.exec(mot)) || [];
+  return nom ? (ctx.valeurs?.(nom) ?? []).filter((v) => v && v.length <= MOT_MAX).map((v) => `${v}${suite}`) : [];
+}
 
 // Dossier courant de chaque shell d'une commande. Rend entrer(shell), qui place ctx dans celui d'un appel : un shell part du dossier de son parent,
 // et ses déplacements restent chez lui. Les dossiers possibles, qui font au plus demander, restent communs.
@@ -167,8 +173,7 @@ class Juge {
   // filtre : seulement les fichiers du dossier mot que ce filtre de recherche désigne.
   // contenu : le programme lit lui-même ce mot, un dossier de clés compte donc aussi.
   examiner(mot, { ecrit = false, supprime = false, creation = false, filtre = null, contenu = false }, ctx) {
-    const [, nom, suite] = (!ctx.litteral && /^\$\{?(\w+)\}?(.*)$/s.exec(mot)) || [];
-    if (nom) for (const v of ctx.valeurs?.(nom) ?? []) if (v && v.length <= MOT_MAX) this.examiner(`${v}${suite}`, { ecrit, supprime, creation, filtre, contenu }, { ...ctx, valeurs: null });
+    for (const v of valeursConnues(mot, ctx)) this.examiner(v, { ecrit, supprime, creation, filtre, contenu }, { ...ctx, valeurs: null });
     this.depuisChaque(ctx, (dossier) => {
       const cle = [dossier, ecrit, supprime, creation, contenu, ctx.distant, this.secondaire, this.lanceur, filtre, mot].join('\0');
       if (this.fichiers.has(cle)) return;
@@ -271,9 +276,19 @@ class Juge {
     const { args, inconnu } = remplacerObjectifs(outilJava(nom), argsRecus, ctx.valeurs);
     if (inconnu && FAMILLES_JAVA.some((f) => this.niveau(f) !== 'autoriser')) this.incertain(`Objectif de ${nom} donné par une variable ou une autre commande`);
     for (const [famille, quoi] of classer(nom, args, appel, ctx.lit)) this.signaler(famille, quoi);
+    if (/^(scp|rsync)$/.test(nom)) for (const v of valeursConnues(args.at(-1) ?? '', ctx)) for (const [famille, quoi] of classer(nom, [...args.slice(0, -1), v], appel, ctx.lit)) this.signaler(famille, quoi);
   }
 
   jugerAppel(appel, ctx) {
+    this.jugerEffets(appel, ctx);
+    if (!ctx.machine) return;
+    // En dernier : une règle plus précise, comme la suppression, garde sa raison.
+    const nom = appel.mots[0].toLowerCase(); const args = appel.mots.slice(1); const lance = deballer(nom, args, appel.entree);
+    const ecrit = ctx.ecrit && appel.redirections.some((r) => r !== '/dev/null');
+    if (ecrit || (lance ? lireDocker(nom, args)?.sous === 'run' : !consulte(nom, args))) this.signaler('deploiement', 'commande envoyée à une autre machine, qui peut la modifier');
+  }
+
+  jugerEffets(appel, ctx) {
     let nom = appel.mots[0].toLowerCase().replace(/\.(cmd|bat|ps1)$/, ''); let args = appel.mots.slice(1);
     const { programme } = appel; const lanceur = lanceurJava(nom, args, programme);
     if (lanceur) { if (lanceur.nom !== nom) this.jugerMotifs(nom, args); ({ nom, args } = lanceur); }
@@ -285,6 +300,8 @@ class Juge {
     const lance = deballer(nom, args, appel.entree);
     if (lance) {
       for (const f of fichiersCites(nom, lance.avant)) this.examiner(f, {}, ctx);
+      const recu = appel.entreeInconnue || (ctx.lit && appel.redirections.some((r) => r !== '/dev/null'));
+      if (lance.machine && !lance.texte.trim() && recu) this.signaler('deploiement', 'script envoyé à une autre machine');
       this.jugerTexte(this.avecEntree(lance.texte, appel, ctx), {
         ...ctx, lanceurs: ctx.lanceurs + 1, distant: ctx.distant || Boolean(lance.distant),
         ...(lance.machine && { machine: true, principal: os.homedir(), dossiers: new Set(), inconnu: false, precedent: null }), // ssh arrive dans le dossier personnel
