@@ -1,19 +1,19 @@
 // https://code.claude.com/docs/en/sub-agents, /hooks et /permissions
 import { niveauPour, cheminsBloques } from '../politique.mjs';
 import { lireJson } from '../fichiers.mjs';
-import { GARDE, fusionnerHooks, lancerParNode, poserCle, verifierListe, verifierObjet } from './hooks.mjs';
+import { GARDE, chaineJs, fusionnerHooks, lancerParNode, poserCle, trouverDansLeDepot, verifierListe, verifierObjet } from './hooks.mjs';
 
 const OUTILS = { lecture: 'Read, Grep, Glob', edition: 'Read, Grep, Glob, Edit, Write', complet: 'Read, Grep, Glob, Edit, Write, Bash' };
 const CHEMIN = '.claude/settings.json';
 const LOCAL = '.claude/settings.local.json';
 const LISTES = ['deny', 'ask'];
 const LISTE_DU_NIVEAU = { bloquer: 'deny', demander: 'ask' };
-// Copilot lit aussi ce fichier : pas de args, qu'il comprendrait mal, et CLAUDE_PROJECT_DIR peut y manquer. Le contrôle est alors cherché en remontant depuis le dossier courant.
-const TROUVER = `let d=p.resolve(process.env.CLAUDE_PROJECT_DIR||'.'),f=p.join(d,'${GARDE}');while(require('fs').existsSync(f)===false){if(p.dirname(d)===d)non();d=p.dirname(d);f=p.join(d,'${GARDE}')}`;
-const GROUPE = {
+// Copilot lit aussi ce fichier, sans CLAUDE_PROJECT_DIR : avec la variable, ce dossier seul ; sinon la racine du dépôt et le chemin enregistré, comme Codex.
+const trouver = (depot) => `let f;const e=process.env.CLAUDE_PROJECT_DIR;if(e){f=p.join(p.resolve(e),${chaineJs(GARDE)})}else{${trouverDansLeDepot(depot)}}`;
+const groupe = (depot) => ({
   matcher: '^(Bash|PowerShell|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$',
-  hooks: [{ type: 'command', command: lancerParNode('claude', TROUVER), timeout: 10, onFailure: 'block' }],
-};
+  hooks: [{ type: 'command', command: lancerParNode('claude', trouver(depot)), timeout: 10, onFailure: 'block' }],
+});
 
 // Motifs au format gitignore : un nom seul vaut à toute profondeur, « ! » exclut des règles qui le précèdent.
 const motifsSecrets = (ignores) => ['.env', '.env.*', ...['example', 'sample', 'template', 'dist'].map((m) => `!.env*${m}`), ...ignores.map((s) => `!/${s.replace(/^\.?\//, '')}`)];
@@ -46,7 +46,7 @@ export default {
     chemin: CHEMIN,
     activer: 'ouvrir une nouvelle session dans le projet et approuver le dossier',
     fusionner(existant, contexte = {}) {
-      const json = fusionnerHooks(existant, CHEMIN, contexte.actif === false ? null : GROUPE);
+      const json = fusionnerHooks(existant, CHEMIN, contexte.actif === false ? null : groupe(contexte.depot ?? null));
       const avant = verifierObjet(json.permissions, CHEMIN, 'permissions');
       let permissions = avant;
       for (const liste of LISTES) {

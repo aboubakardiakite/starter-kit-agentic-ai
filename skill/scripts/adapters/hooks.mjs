@@ -51,6 +51,23 @@ export function fusionnerHooks(existant, fichier, groupe) {
 export const chaineJs = (texte) => `'${texte.replace(/[^\w./ :,-]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}'`;
 export const lancerParNode = (ia, trouver, debut = '') => `node -e "${debut}function non(){console.error(${chaineJs(`Garde-fous introuvables : ${GARDE}`)});process.exit(2)}try{const p=require('path');${trouver}process.argv.splice(1,0,f);import(require('url').pathToFileURL(f).href).catch(non)}catch(e){non()}" ${ia}`;
 
+// Code Node qui donne à f le chemin du contrôle : racine du dépôt (premier dossier qui contient .git en remontant, comme dansDepot) puis chemin enregistré.
+// Git n'est pas appelé : un faux dépôt cloné ne peut pas désigner une autre racine. Sans dépôt, le dossier courant seul. Introuvable : non().
+export const trouverDansLeDepot = (depot) => {
+  const rel = chaineJs(`${depot ?? ''}${GARDE}`);
+  return depot === null ? `f=p.resolve('.',${rel});` : `let d=p.resolve('.');while(require('fs').existsSync(p.join(d,'.git'))===false){if(p.dirname(d)===d)non();d=p.dirname(d)}f=p.join(d,${rel});`;
+};
+
+// Dossiers de la racine du dépôt jusqu'au projet (le projet seul hors dépôt), pour les réglages qu'une IA lit à chaque niveau.
+export function dossiersDepuisLaRacine(racine) {
+  const dossiers = [];
+  for (let d = fs.realpathSync(racine); ; d = path.dirname(d)) {
+    dossiers.unshift(d);
+    if (fs.existsSync(path.join(d, '.git'))) return dossiers;
+    if (path.dirname(d) === d) return [dossiers.at(-1)];
+  }
+}
+
 // Position du projet dans son dépôt Git : '' à la racine, 'dossier/' dans un sous-dossier, null sans dépôt.
 export function dansDepot(racine) {
   const reelle = fs.realpathSync(racine);

@@ -2,10 +2,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { REGLAGES_GIT } from './git.mjs';
-
-process.env.NoDefaultCurrentDirectoryInExePath = '1'; // Windows : ne pas lancer un git.exe posé dans le dossier courant
 
 const WINDOWS = process.platform === 'win32';
 const LIENS_MAX = 20;
@@ -27,7 +23,7 @@ export function nomSecret(chemin) {
 
 export const nomModele = (chemin) => NOM_MODELE.test(barres(chemin).split('/').at(-1));
 
-const PROTEGES = ['.agentkit/politique.json', '.agentkit/garde', '.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', '.github/hooks', '.github/copilot/settings.json'];
+const PROTEGES = ['.agentkit/politique.json', '.agentkit/garde', '.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', '.github/hooks', '.github/copilot/settings.json', '.github/copilot/settings.local.json'];
 const contient = (dossier, chemin) => chemin === dossier || chemin.startsWith(`${dossier}/`);
 
 // rel : chemin relatif à la racine. parents : vrai si toucher un dossier touche aussi son contenu (suppression, déplacement).
@@ -102,7 +98,61 @@ export function dossierRegenerable(rel) {
   const i = segments.findIndex((s) => REGENERABLES.has(s));
   return i < 0 ? null : segments.slice(0, i + 1).join('/');
 }
-export const estIgnoreParGit = (racine, dossier) => spawnSync('git', [...REGLAGES_GIT, '-C', racine, 'check-ignore', '-q', '--', `./${dossier}/`], { stdio: 'ignore', timeout: 1000, windowsHide: true }).status === 0;
+// --- .gitignore, lu sans lancer Git ---
+
+const GITIGNORE_MAX = 256 * 1024;
+const JOKER = /[*?[\\]/;
+
+// Un joker (ou une barre oblique inverse) qui pourrait viser le dossier visé ou l'un de ses parents : dans le doute, oui.
+function jokerPeutViser(motif, ancetres) {
+  if (/[[\\]/.test(motif)) return true;
+  const re = new RegExp(`^${motif.split(/(\*\*|\*|\?)/).map((m) => (m === '**' ? '.*' : m === '*' ? '[^/]*' : m === '?' ? '[^/]' : m.replace(/[.+^${}()|\\]/g, '\\$&'))).join('')}$`);
+  return ancetres.some((a) => re.test(a) || re.test(a.split('/').at(-1)));
+}
+
+// Que dit ce .gitignore du dossier `cible` (écrit depuis le dossier du fichier) ? 'ignore' seulement si une ligne simple le nomme
+// (dist, dist/, /dist, **/dist, a/b/dist) ; une négation ou un joker qui peut le viser rend la réponse 'incertain'.
+export function lireGitignore(texte, cible) {
+  const ancetres = cible.split('/').map((_, i, t) => t.slice(0, i + 1).join('/'));
+  let ignore = false;
+  for (const brut of texte.split(/\r?\n/)) {
+    const ligne = brut.trimEnd();
+    if (!ligne || ligne.startsWith('#')) continue;
+    const nie = ligne.startsWith('!');
+    const motif = (nie ? ligne.slice(1) : ligne).replace(/\/+$/, '');
+    const profond = motif.startsWith('**/'); // à toute profondeur
+    const litteral = motif.replace(/^\*\*\//, '').replace(/^\//, '');
+    const joker = JOKER.test(litteral);
+    const ancre = !profond && motif.includes('/');
+    const vise = joker ? jokerPeutViser(litteral, ancetres) : ancre ? ancetres.includes(litteral) : ancetres.some((a) => a === litteral || a.endsWith(`/${litteral}`));
+    if (!vise) continue;
+    if (nie || joker) return 'incertain';
+    ignore = true;
+  }
+  return ignore ? 'ignore' : 'non';
+}
+
+// Dossier ignoré par les .gitignore du dépôt, de sa racine jusqu'au dossier visé. Hors dépôt, ou au moindre doute (lien, fichier trop gros) : non.
+export function estIgnore(racine, dossier) {
+  try {
+    let depot = fs.realpathSync(racine);
+    while (!fs.existsSync(path.join(depot, '.git'))) { const haut = path.dirname(depot); if (haut === depot) return false; depot = haut; }
+    const chemin = path.relative(depot, path.join(fs.realpathSync(racine), dossier)).split(path.sep);
+    if (chemin[0] === '..') return false;
+    let ignore = false;
+    for (let i = 0; i < chemin.length; i++) {
+      const dir = path.join(depot, ...chemin.slice(0, i));
+      if (i > 0 && fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === false) return false; // un lien mène ailleurs
+      const f = path.join(dir, '.gitignore'); const etat = fs.lstatSync(f, { throwIfNoEntry: false });
+      if (!etat) continue;
+      if (!etat.isFile() || etat.size > GITIGNORE_MAX) return false;
+      const dit = lireGitignore(fs.readFileSync(f, 'utf8'), chemin.slice(i).join('/'));
+      if (dit === 'incertain') return false;
+      ignore ||= dit === 'ignore';
+    }
+    return ignore;
+  } catch { return false; }
+}
 
 // --- Motifs du shell ---
 

@@ -133,3 +133,89 @@ test('installation puis lancement en ligne de commande', () => {
   assert.equal(lancer(kit, 'verifier').status, 0);
   assert.equal(lancer(kit, 'inconnu').status, 1);
 });
+
+// --- diff.mjs : les différences montrées avant accord sont calculées sans Git ---
+
+const PAIRES = {
+  ajout: ['a\nb\n', 'a\nb\nc\n'],
+  retrait: ['a\nb\nc\n', 'a\nc\n'],
+  début: ['x\nb\nc\nd\ne\nf\ng\nh\n', 'y\nb\nc\nd\ne\nf\ng\nh\n'],
+  milieu: ['1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n', '1\n2\n3\n4\n5\nsix\n7\n8\n9\n10\n11\n12\n'],
+  fin: ['1\n2\n3\n4\n5\n6\n7\n8\n', '1\n2\n3\n4\n5\n6\n7\nhuit\n'],
+  'deux zones': [Array.from({ length: 30 }, (_, i) => i).join('\n') + '\n', Array.from({ length: 30 }, (_, i) => (i === 2 || i === 27 ? 'X' : i)).join('\n') + '\n'],
+  'fichier vide avant': ['', 'a\nb\n'],
+  'fichier vide après': ['a\nb\n', ''],
+  'sans saut final': ['a\nb', 'a\nb\n'],
+  'sans saut final des deux côtés': ['a\nb', 'a\nc'],
+  CRLF: ['a\r\nb\r\n', 'a\nb\n'],
+  'CRLF partiel': ['a\r\nb\r\nc\r\n', 'a\r\nB\r\nc\r\n'],
+  identiques: ['a\nb\n', 'a\nb\n'],
+  répétitions: ['a\na\na\nb\na\na\n', 'a\na\nb\nb\na\n'],
+};
+// Applique les blocs d'un diff unifié à l'ancien texte (les caractères de contrôle rendus visibles sont remis).
+function appliquerBlocs(avant, diff) {
+  const brut = (t) => t.replace(/[\u2400-\u241f\u2421]/g, (c) => String.fromCharCode(c === '\u2421' ? 0x7f : c.charCodeAt(0) - 0x2400));
+  const lignes = avant === '' ? [] : avant.match(/[^\n]*\n|[^\n]+$/g);
+  const sortie = []; let i = 0; let derniere = null; let dansUnBloc = false;
+  for (const l of diff.split('\n')) {
+    const m = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(l);
+    if (m) { dansUnBloc = true; const debut = m[2] === '0' ? Number(m[1]) : Number(m[1]) - 1; while (i < debut) sortie.push(lignes[i++]); derniere = null; continue; }
+    if (!dansUnBloc || l === '') continue;
+    if (l.startsWith('\\')) { if (derniere !== null) sortie[derniere] = sortie[derniere].replace(/\n$/, ''); continue; }
+    if (l[0] === ' ') { sortie.push(lignes[i++]); derniere = sortie.length - 1; } else if (l[0] === '-') { i++; derniere = null; } else { sortie.push(`${brut(l.slice(1))}\n`); derniere = sortie.length - 1; }
+  }
+  while (i < lignes.length) sortie.push(lignes[i++]);
+  return sortie.join('');
+}
+const compter = (diff) => ({ plus: diff.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).length, moins: diff.split('\n').filter((l) => l.startsWith('-') && !l.startsWith('---')).length });
+
+for (const [nom, [avant, apres]] of Object.entries(PAIRES)) {
+  test(`diff : ${nom} — mêmes lignes changées que git diff --no-index, et les blocs redonnent le nouveau contenu`, async () => {
+    const { diffUnifie } = await import('../skill/scripts/diff.mjs');
+    const dossier = fs.mkdtempSync(path.join(os.tmpdir(), 'diff-'));
+    fs.writeFileSync(path.join(dossier, 'a'), avant); fs.writeFileSync(path.join(dossier, 'b'), apres);
+    const reference = spawnSync('git', ['--no-pager', 'diff', '--no-index', '--no-color', '--', 'a', 'b'], { cwd: dossier, encoding: 'utf8' }).stdout;
+    const mien = diffUnifie(avant, apres, 'a', 'b');
+    if (avant === apres) { assert.equal(mien, ''); return; }
+    if (reference) assert.deepEqual(compter(mien), compter(reference.replace(/\r/g, '\u240d')), `\n${mien}\n---\n${reference}`); // git peut ignorer une différence de seul retour chariot selon sa configuration
+    assert.equal(appliquerBlocs(avant, mien), apres, mien);
+    assert.match(mien, /^--- a\/a\n\+\+\+ b\/b\n@@ /);
+    assert.ok(mien.split('\n').every((l) => !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(l.replace(/\t/g, ''))), 'caractère de contrôle non rendu visible');
+  });
+}
+
+test('diff : trois lignes de contexte, blocs séparés si les zones sont loin', async () => {
+  const { diffUnifie } = await import('../skill/scripts/diff.mjs');
+  const [avant, apres] = PAIRES['deux zones'];
+  const d = diffUnifie(avant, apres, 'a', 'b');
+  assert.equal(d.split('\n').filter((l) => l.startsWith('@@')).length, 2);
+  assert.match(d, /@@ -1,6 \+1,6 @@/);
+});
+
+test('diff : une différence de seule fin de ligne ou de dernière ligne sans saut est montrée', async () => {
+  const { diffUnifie } = await import('../skill/scripts/diff.mjs');
+  assert.notEqual(diffUnifie('a\r\n', 'a\n', 'a', 'b'), '');
+  assert.match(diffUnifie('a\r\n', 'a\n', 'a', 'b'), /-a\u240d/);
+  assert.match(diffUnifie('a', 'a\n', 'a', 'b'), /\\ No newline at end of file/);
+});
+
+test('diff : un fichier nouveau est montré en entier, sans dossier de départ', async () => {
+  const { diffUnifie } = await import('../skill/scripts/diff.mjs');
+  const d = diffUnifie(null, 'x\ny\n', null, 'f');
+  assert.match(d, /^--- \/dev\/null\n\+\+\+ b\/f\n@@ -0,0 \+1,2 @@\n\+x\n\+y\n$/);
+});
+
+test('diff : les échappements de terminal du contenu sont rendus visibles', async () => {
+  const { diffUnifie } = await import('../skill/scripts/diff.mjs');
+  const d = diffUnifie('a\n', 'a\n\u001b[2Jb\u0007\u009b\n', 'a', 'b');
+  assert.doesNotMatch(d, /[\u001b\u0007\u009b]/);
+  assert.match(d, /␛\[2Jb␇/);
+});
+
+test('diff : au-delà de la limite, le milieu est montré retiré puis ajouté, sans rien omettre', async () => {
+  const { diffUnifie } = await import('../skill/scripts/diff.mjs');
+  const avant = Array.from({ length: 40 }, (_, i) => `a${i}\n`).join(''); const apres = Array.from({ length: 40 }, (_, i) => (i % 3 ? `a${i}\n` : `b${i}\n`)).join('');
+  const d = diffUnifie(avant, apres, 'a', 'b', { limite: 10 });
+  assert.equal(appliquerBlocs(avant, d), apres);
+  assert.ok(compter(d).moins >= 38);
+});

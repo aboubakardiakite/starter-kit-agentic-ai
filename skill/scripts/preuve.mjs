@@ -12,6 +12,8 @@ import { lireAction } from './garde/formats.mjs';
 import { niveauPour } from './politique.mjs';
 import { lire, unix } from './fichiers.mjs';
 
+// Chemin complet : sous Windows, un taskkill.exe posé dans le projet ne doit pas être lancé à sa place.
+const TASKKILL = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
 const ESSAI_MS = 5_000; // par processus
 const TOTAL_MS = 10_000; // pour tous les processus ensemble
@@ -54,7 +56,7 @@ function lancer(commande, args, entree, { delai, ...options }) {
     const tuer = () => {
       try {
         if (posix) process.kill(-enfant.pid, 'SIGKILL');
-        else spawn('taskkill', ['/pid', String(enfant.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref();
+        else spawn(TASKKILL, ['/pid', String(enfant.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref();
       } catch { try { enfant.kill('SIGKILL'); } catch { /* déjà fini */ } }
     };
     const minuteur = setTimeout(() => { tuer(); terminer({ code: null, delai: true, raison: `délai dépassé (${Math.round(delai / 1000)} s)` }); }, delai);

@@ -27,6 +27,11 @@ export function lireJson(racine, rel, defaut) {
   try { return JSON.parse(t.replace(/^\uFEFF/, '')); } catch (e) { throw new Erreur(`${rel} n'est pas un JSON valide : ${e.message}`); }
 }
 
+// Fichiers propres au kit : on agit sur le lien lui-même, jamais sur sa cible.
+export const estLien = (f) => fs.lstatSync(f, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+export const cibleDuKit = (racine, rel) => path.join(cible(racine, path.dirname(rel)), path.basename(rel));
+export function ecrireDuKit(f, s) { if (estLien(f)) fs.unlinkSync(f); ecrire(f, s); }
+
 // Interdit d'écrire hors du projet, y compris à travers un lien symbolique.
 export function cible(racine, rel) {
   const abs = path.resolve(racine, rel);

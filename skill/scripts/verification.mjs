@@ -41,5 +41,6 @@ export async function verifierPlan(racine, r) {
   if (!r.garde.actifs) alertes.push('Aucun garde-fou actif : rien à prouver.');
   else if (!installe) erreurs.push(`Garde-fous proposés mais pas installés. Lancer brouillon, faire valider les changements, puis appliquer --code <code>.`);
   else await prouver(racine, r, scan, { erreurs, alertes, preuves });
-  return { erreurs, alertes, preuves, controleInstalle: r.garde.actifs && installe };
+  const nonProuvees = Object.entries(r.garde.limites).filter(([, l]) => l.some((x) => x.incertain)).map(([ia]) => ia);
+  return { erreurs, alertes, preuves, controleInstalle: r.garde.actifs && installe, nonProuvees };
 }

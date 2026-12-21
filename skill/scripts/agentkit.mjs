@@ -1,21 +1,19 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanner } from './scan.mjs';
-import { REGLAGES_GIT, SANS_PROGRAMME_EXTERNE } from './garde/git.mjs';
+import { diffUnifie } from './diff.mjs';
 import adapters, { estGarde } from './adapters/index.mjs';
 import { dansDepot, DOSSIER_GARDE, GARDE, POLITIQUE, estControle } from './adapters/hooks.mjs';
 import { FAMILLES } from './garde/regles.mjs';
 import { Erreur } from './erreur.mjs';
-import { cible, ecrire, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
+import { cible, cibleDuKit, ecrire, ecrireDuKit, estLien, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
 import { verifierPlan } from './verification.mjs';
 import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
 const FIN = '<!-- agentkit:fin -->';
-process.env.NoDefaultCurrentDirectoryInExePath = '1'; // Windows : ne pas lancer un git.exe ou node.exe posé dans le projet
 const ACCES = ['lecture', 'edition', 'complet'];
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
 const MANIFESTE = '.agentkit/manifeste.json';
@@ -50,7 +48,13 @@ export function chargerAgents(racine) {
   });
 }
 
+// Dossiers du kit : un lien les ferait écrire ou lancer ailleurs, et le kit ne sait pas le défaire sans toucher à autre chose.
+function refuserLiens(racine) {
+  for (const rel of ['.agentkit', DOSSIER_GARDE]) if (estLien(path.join(racine, rel))) throw new Erreur(`${rel} est un lien symbolique : le supprimer soi-même, puis relancer.`);
+}
+
 export function init(racine, outils) {
+  refuserLiens(racine);
   const scan = scanner(racine);
   const avant = lireJson(racine, '.agentkit/config.json', null);
   const c = migrer({ langue: 'fr', description: '', outils: [], commandes: {}, regles: [], ...avant });
@@ -132,20 +136,26 @@ function planifierGardeFous(racine, config, manifeste, ajouter) {
 // Un fichier propre au kit et devenu inutile est supprimé : laissé en place, un hook continuerait d'agir.
 const retirable = (rel) => rel === POLITIQUE || estControle(rel) || Object.values(adapters).some((a) => a.hooks.entier && a.hooks.chemin === rel);
 
+// Fichiers propres au kit dont le lien symbolique est remplacé, sans toucher à sa cible.
+const propre = (rel) => rel === POLITIQUE || rel === MANIFESTE || estControle(rel);
+const chemin = (racine, rel) => (propre(rel) ? cibleDuKit : cible)(racine, rel);
+
 export function planifier(racine, remplacer = []) {
   const c = chargerConfig(racine);
   const agents = chargerAgents(racine);
   const manifeste = lireJson(racine, MANIFESTE, { fichiers: {} });
   const plan = [];
   const ajouter = (rel, apres, entier) => {
-    const avant = lire(cible(racine, rel));
+    const abs = chemin(racine, rel); const lien = propre(rel) && estLien(abs);
+    const avant = lire(abs);
     let etat = 'modifie';
     if (avant === null) etat = 'nouveau';
     else if (apres === null) etat = 'supprime';
     else if (avant === apres || (entier && unix(avant) === unix(apres))) etat = 'identique';
     const intact = () => [avant, unix(avant)].some((t) => sha(t) === manifeste.fichiers[rel]);
     if (entier && ['modifie', 'supprime'].includes(etat) && !intact() && !remplacer.includes(rel)) etat = 'conflit';
-    plan.push({ rel, avant, apres, etat, entier });
+    if (lien && etat === 'identique') etat = 'modifie'; // le contenu est le bon, le lien ne l'est pas
+    plan.push({ rel, avant, apres, etat, entier, lien });
   };
 
   const bloc = section(c);
@@ -170,7 +180,7 @@ export function planifier(racine, remplacer = []) {
   for (const o of c.outils) for (const a of agents) ajouter(adapters[o].chemin(a), adapters[o].rendre(a), true);
 
   const poses = new Set(plan.map((p) => p.rel));
-  for (const rel of Object.keys(manifeste.fichiers)) if (!poses.has(rel) && retirable(rel) && lire(cible(racine, rel)) !== null) ajouter(rel, null, true);
+  for (const rel of Object.keys(manifeste.fichiers)) if (!poses.has(rel) && retirable(rel) && lire(chemin(racine, rel)) !== null) ajouter(rel, null, true);
   const prevus = new Set(plan.map((p) => p.rel));
   const orphelins = Object.keys(manifeste.fichiers).filter((f) => !prevus.has(f) && fs.existsSync(path.join(racine, f)));
   const attente = [
@@ -182,6 +192,7 @@ export function planifier(racine, remplacer = []) {
 }
 
 export function brouillon(racine, remplacer) {
+  refuserLiens(racine);
   const r = planifier(racine, remplacer);
   const base = cible(racine, '.agentkit/brouillon');
   fs.rmSync(base, { recursive: true, force: true });
@@ -189,8 +200,8 @@ export function brouillon(racine, remplacer) {
   return r;
 }
 
-function ecrireOuSupprimer(abs, contenu) {
-  if (contenu !== null) { ecrire(abs, contenu); return; }
+function ecrireOuSupprimer(abs, contenu, duKit) {
+  if (contenu !== null) { (duKit ? ecrireDuKit : ecrire)(abs, contenu); return; }
   fs.rmSync(abs);
   try { fs.rmdirSync(path.dirname(abs)); } catch { /* dossier encore utilisé */ }
 }
@@ -199,6 +210,7 @@ function ecrireOuSupprimer(abs, contenu) {
 const unir = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map((l) => [l, [...new Set([...(a[l] ?? []), ...(b[l] ?? [])])]]));
 
 export function appliquer(racine, code, remplacer) {
+  refuserLiens(racine);
   const r = planifier(racine, remplacer);
   const conflits = r.plan.filter((p) => p.etat === 'conflit');
   if (conflits.length) throw new Erreur(`Modifié à la main, rien n'a été écrit : ${conflits.map((p) => p.rel).join(', ')}`);
@@ -209,7 +221,7 @@ export function appliquer(racine, code, remplacer) {
   // les règles d'avant valent jusqu'à l'écriture de leur fichier, celles d'après dès qu'elle a réussi, les deux seulement pendant qu'elle a lieu.
   const connus = { ...r.manifeste.fichiers };
   const regles = Object.fromEntries(Object.entries(r.garde.regles).map(([ia, { avant }]) => [ia, avant]));
-  const noter = (fichiers, plus = {}) => ecrire(cible(racine, MANIFESTE), joli({ fichiers, regles: { ...regles, ...plus } }));
+  const noter = (fichiers, plus = {}) => ecrireDuKit(cibleDuKit(racine, MANIFESTE), joli({ fichiers, regles: { ...regles, ...plus } }));
   try { noter(connus); } catch (e) { throw new Erreur(`${MANIFESTE} : ${e.message}. Rien n'a été écrit.`); }
 
   const faits = []; let enCours = null; let incertain = false;
@@ -218,7 +230,7 @@ export function appliquer(racine, code, remplacer) {
       enCours = p.rel;
       const ia = Object.keys(regles).find((x) => adapters[x].hooks.chemin === p.rel);
       if (ia) { noter(connus, { [ia]: unir(regles[ia], r.garde.regles[ia].apres) }); incertain = true; }
-      ecrireOuSupprimer(cible(racine, p.rel), p.apres);
+      ecrireOuSupprimer(chemin(racine, p.rel), p.apres, propre(p.rel));
       faits.push(p.rel);
       if (p.entier && p.apres !== null) connus[p.rel] = sha(unix(p.apres)); else delete connus[p.rel];
       if (ia) { regles[ia] = r.garde.regles[ia].apres; enCours = MANIFESTE; noter(connus); incertain = false; }
@@ -252,10 +264,8 @@ export function nouvelAgent(racine, nom, { description = '', acces = 'lecture', 
   return rel;
 }
 
-function afficherDiff(racine, p) {
-  const nul = '/dev/null';
-  const r = spawnSync('git', [...REGLAGES_GIT, '--no-pager', 'diff', '--no-index', '--no-color', ...SANS_PROGRAMME_EXTERNE, '--', p.avant === null ? nul : p.rel, `.agentkit/brouillon/${p.rel}`], { cwd: racine, encoding: 'utf8' });
-  console.log(r.error || !r.stdout ? p.apres : r.stdout);
+function afficherDiff(p) {
+  console.log(diffUnifie(p.avant, p.apres, p.avant === null ? null : p.rel, p.rel));
 }
 
 function afficherBrouillon(racine, r) {
@@ -269,13 +279,14 @@ function afficherBrouillon(racine, r) {
     console.log('');
   }
   // Le contrôle est une copie du kit : une ligne suffit, sauf pour un conflit.
-  const copies = ch.filter((p) => estControle(p.rel) && p.etat !== 'conflit');
+  const copies = ch.filter((p) => estControle(p.rel) && p.etat !== 'conflit' && !p.lien);
   const ligne = (titre, liste) => { if (liste.length) console.log(`=== CONTRÔLE : ${DOSSIER_GARDE}/, ${titre} (${liste.length}) : ${liste.map((p) => path.posix.basename(p.rel)).join(', ')}\n`); };
   ligne('fichiers du kit copiés tels quels', copies.filter((p) => p.apres !== null));
   ligne('fichiers supprimés', copies.filter((p) => p.apres === null));
   for (const p of ch.filter((x) => !copies.includes(x))) {
-    console.log(`=== ${p.etat.toUpperCase()} : ${p.rel}`);
-    if (p.apres === null) console.log('Fichier du kit devenu inutile, à supprimer.\n'); else afficherDiff(racine, p);
+    console.log(`=== ${p.lien ? 'LIEN SYMBOLIQUE' : p.etat.toUpperCase()} : ${p.rel}`);
+    if (p.lien) console.log('Ce fichier du kit est un lien : il sera remplacé par un vrai fichier, sa cible ne sera pas modifiée.\n');
+    if (p.apres === null) console.log('Fichier du kit devenu inutile, à supprimer.\n'); else if (p.avant !== p.apres) afficherDiff(p);
   }
   if (ch.some((p) => p.etat === 'conflit')) console.log('CONFLIT : ces fichiers contiennent des changements faits à la main. Demander à l\'utilisateur avant d\'utiliser --remplacer.');
   else console.log(`Rien n'est encore écrit. Après accord de l'utilisateur : appliquer --code ${r.code}`);
@@ -330,11 +341,11 @@ async function principal(argv) {
       break;
     }
     case 'verifier': {
-      const { erreurs, alertes, preuves, controleInstalle } = await verifier(racine);
+      const { erreurs, alertes, preuves, controleInstalle, nonProuvees } = await verifier(racine);
       erreurs.forEach((e) => console.log(`ERREUR ${e}`));
       alertes.forEach((a) => console.log(`ALERTE ${a}`));
       preuves.forEach((p) => console.log(`PREUVE ${p}`));
-      if (!erreurs.length) console.log('Tout est à jour.');
+      if (!erreurs.length) console.log(nonProuvees.length ? `À jour, mais la protection de ${nonProuvees.map((o) => adapters[o].nom).join(', ')} n’est pas prouvée (voir les alertes).` : 'Tout est à jour.');
       if (!erreurs.length && controleInstalle) {
         console.log('Contrôle vérifié. Reste à confirmer que ton IA l\'a chargé :');
         for (const o of chargerConfig(racine).outils) console.log(`- ${adapters[o].nom} : ${adapters[o].hooks.activer}`);

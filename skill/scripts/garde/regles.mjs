@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
-import { developper, dossierRegenerable, entreeReelle, estIgnoreParGit, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
+import { developper, dossierRegenerable, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lireScript, resoudreDossiers } from './lanceurs.mjs';
@@ -44,7 +44,7 @@ const LANCEURS_MAX = 10;
 const DOSSIERS_MAX = 32;
 const APPELS_MAX = 20_000;
 const FICHIERS_MAX = 2000;
-const GIT_MAX = 10; // appels à git check-ignore
+const GIT_MAX = 10; // dossiers dont le .gitignore est lu
 const CARACTERES_MAX = 600_000; // scripts shell lus
 const LECTURES_MAX = 1000; // dossiers lus pour développer les motifs
 
@@ -168,7 +168,7 @@ class Juge {
   regenerable(rel) {
     const dossier = dossierRegenerable(rel);
     if (dossier === null) return false;
-    if (!this.regenerables.has(dossier)) this.regenerables.set(dossier, this.regenerables.size < GIT_MAX && estIgnoreParGit(this.racine, dossier));
+    if (!this.regenerables.has(dossier)) this.regenerables.set(dossier, this.regenerables.size < GIT_MAX && estIgnore(this.racine, dossier));
     return this.regenerables.get(dossier);
   }
 

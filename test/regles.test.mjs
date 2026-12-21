@@ -426,3 +426,46 @@ test('décision rapide, même sur une commande énorme', () => {
     assert.ok(ms < 1000, `${ms} ms : ${c.slice(0, 40)}`);
   }
 });
+
+// --- .gitignore lu sans Git : un dossier régénérable n'est ignoré que si une ligne simple le dit ---
+
+const ignore = (lignes, commande = 'rm -rf dist', plus = {}) => juger(commande, { r: projet({ '.gitignore': lignes, ...plus }) }).niveau;
+
+test('gitignore : lignes simples qui ignorent dist', () => {
+  for (const l of ['dist', 'dist/', '/dist', '/dist/', '**/dist', '**/dist/', 'dist\r\n', '# note\n\ndist\n']) assert.equal(ignore(l), 'autoriser', JSON.stringify(l));
+  assert.equal(ignore('packages/a/dist\n', 'rm -rf packages/a/dist', { 'packages/a/x': '' }), 'autoriser');
+  assert.equal(ignore('dist\n', 'rm -rf a/b/dist', { 'a/b/x': '' }), 'autoriser');
+});
+
+test('gitignore : un joker, une négation ou une ligne ancrée ailleurs donne « non ignoré »', () => {
+  for (const l of ['', 'dis*\n', '*\n', 'd?st\n', '[d]ist\n', 'dist\n!dist\n', '!dist\n', 'dist\n!dist/\n', '/src/dist\n', 'other\n', 'dist\n!d*\n', 'dist\n\\!dist\n']) {
+    assert.equal(ignore(l), 'demander', JSON.stringify(l));
+  }
+  assert.equal(ignore('/dist\n', 'rm -rf a/dist', { 'a/x': '' }), 'demander');
+});
+
+test('gitignore : celui d’un dossier intermédiaire et celui de la racine du dépôt comptent', () => {
+  const depot = projet({ '.gitignore': 'dist\n' }); const sous = path.join(depot, 'app'); fs.mkdirSync(sous);
+  fs.writeFileSync(path.join(sous, 'package.json'), '{}');
+  assert.equal(juger('rm -rf dist', { r: sous }).niveau, 'autoriser');
+  fs.writeFileSync(path.join(sous, '.gitignore'), '!dist\n');
+  assert.equal(juger('rm -rf dist', { r: sous }).niveau, 'demander');
+  const sansDepot = projet({ '.gitignore': 'dist\n' }, false);
+  assert.equal(juger('rm -rf dist', { r: sansDepot }).niveau, 'demander');
+});
+
+test('gitignore : lien symbolique, dossier lié ou fichier énorme → non ignoré, rien lu hors du dépôt', { skip: process.platform === 'win32' }, () => {
+  const r = projet({}); const dehors = path.join(path.dirname(r), 'dehors.txt'); fs.writeFileSync(dehors, 'dist\n');
+  fs.rmSync(path.join(r, '.gitignore')); fs.symlinkSync(dehors, path.join(r, '.gitignore'));
+  assert.equal(juger('rm -rf dist', { r }).niveau, 'demander');
+  const gros = projet({ '.gitignore': `dist\n${'#'.repeat(300_000)}\n` });
+  assert.equal(juger('rm -rf dist', { r: gros }).niveau, 'demander');
+});
+
+test('gitignore : Git n’est pas lancé', { skip: process.platform === 'win32' }, () => {
+  const dossier = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-git-')); const temoin = path.join(dossier, 'lance');
+  fs.writeFileSync(path.join(dossier, 'git'), `#!/bin/sh\n: > '${temoin}'\nexit 1\n`, { mode: 0o755 });
+  const avant = process.env.PATH; process.env.PATH = `${dossier}${path.delimiter}${avant}`;
+  try { assert.equal(juger('rm -rf dist').niveau, 'autoriser'); } finally { process.env.PATH = avant; }
+  assert.equal(fs.existsSync(temoin), false);
+});

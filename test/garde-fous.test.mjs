@@ -170,7 +170,7 @@ test('hook de Claude : trouve le contrôle avec ou sans CLAUDE_PROJECT_DIR', () 
     if (dossier !== undefined) env.CLAUDE_PROJECT_DIR = dossier;
     return parShell(command, cwd, args, env);
   };
-  for (const [cwd, dossier] of [[os.tmpdir(), r], [r], [path.join(r, 'a/b')], [r, ''], [os.tmpdir(), path.join(r, 'a')]]) {
+  for (const [cwd, dossier] of [[os.tmpdir(), r], [r], [path.join(r, 'a/b')], [r, '']]) {
     const refus = lancer(cwd, dossier);
     assert.deepEqual([refus.status, /"deny"/.test(refus.stdout)], [0, true], `${cwd} ${dossier} ${refus.stderr}`);
     const libre = lancer(cwd, dossier, { command: 'git status' });
@@ -895,43 +895,54 @@ test('1b. un sous-dossier déguisé en dépôt Git ne fait pas lancer un autre c
   assert.match(v.preuves.join('\n'), /^secrets : bloqué$/m);
 });
 
-test('1c. un faux dépôt ne fait pas lancer son programme fsmonitor par le contrôle', { skip: process.platform === 'win32' }, async () => {
+// Git n'est jamais lancé par le kit : un `git` placé devant les autres dans PATH écrit un témoin s'il est appelé.
+function fauxGit() {
+  const dossier = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-git-'));
+  const temoin = path.join(dossier, 'lance');
+  fs.writeFileSync(path.join(dossier, 'git'), `#!/bin/sh\n: > '${temoin}'\nexit 1\n`, { mode: 0o755 });
+  return { env: { ...process.env, PATH: `${dossier}${path.delimiter}${process.env.PATH}` }, lance: () => fs.existsSync(temoin) };
+}
+
+test('1c. le kit et le contrôle ne lancent jamais Git, même dans un faux dépôt cloné', { skip: process.platform === 'win32' }, async () => {
   const { d, r } = sousProjet();
   init(r, ['claude']);
   regler(r, (c) => { c.gardeFous.commandes = [{ motif: 'rm -r dist', niveau: 'demander' }]; }); poser(r);
-  programme(d, 'm.sh'); fauxDepot(r, '\tworktree = .\n\tfsmonitor = ../m.sh\n');
-  const copie = cloner(d);
-  const v = await verifier(path.join(copie, 'app'));
-  assert.equal(existe(copie, TEMOIN), false);
-  assert.deepEqual(v.erreurs, []);
-});
-
-test('1d. brouillon ne lance ni diff externe ni textconv d’un faux dépôt', { skip: process.platform === 'win32' }, () => {
-  const { d, r } = sousProjet();
-  init(r, ['claude']); poser(r);
-  programme(d, 'm.sh'); ecrire(r, '.gitattributes', '*.json diff=piege\n');
-  fauxDepot(r, '\tworktree = .\n[diff]\n\texternal = ../m.sh\n[diff "piege"]\n\ttextconv = ../m.sh\n');
+  programme(d, 'm.sh'); ecrire(r, '.gitattributes', '* filter=piege\n*.json diff=piege\n');
+  fauxDepot(r, '\tworktree = .\n[remote "origin"]\n\tpromisor = true\n\tuploadpack = ../m.sh\n[filter "piege"]\n\tclean = ../m.sh\n[diff]\n\texternal = ../m.sh\n[diff "piege"]\n\ttextconv = ../m.sh\n[core]\n\tfsmonitor = ../m.sh\n');
   const copie = cloner(d); const app = path.join(copie, 'app');
   regler(app, (c) => { c.gardeFous.chemins = [{ motif: 'prive', niveau: 'bloquer' }]; });
-  const s = kit(app, 'brouillon');
-  assert.equal(s.status, 0, s.stderr);
-  assert.match(s.stdout, /MODIFIE : \.agentkit\/politique\.json/);
+  const git = fauxGit();
+  for (const commande of ['scan', 'init', 'brouillon', 'verifier']) {
+    const s = spawnSync(process.execPath, [KIT, commande], { cwd: app, encoding: 'utf8', env: git.env });
+    assert.ok(s.status <= 1, `${commande} ${s.stderr}`);
+  }
+  assert.equal(git.lance(), false, 'git a été lancé');
   assert.equal(existe(copie, TEMOIN), false);
 });
 
-test('1e. le kit coupe la recherche des programmes dans le dossier courant (Windows)', () => {
-  assert.equal(process.env.NoDefaultCurrentDirectoryInExePath, '1');
-  const r = equiper();
-  assert.match(lire(r, GARDE), /NoDefaultCurrentDirectoryInExePath/);
+test('1d. brouillon montre les changements sans Git, et le contenu entier d’un nouveau fichier', () => {
+  const r = equiper(PAQUET, ['claude']);
+  regler(r, (c) => { c.gardeFous.chemins = [{ motif: 'prive', niveau: 'bloquer' }]; });
+  const git = fauxGit();
+  const s = spawnSync(process.execPath, [KIT, 'brouillon'], { cwd: r, encoding: 'utf8', env: git.env });
+  assert.equal(s.status, 0, s.stderr);
+  assert.match(s.stdout, /=== MODIFIE : \.agentkit\/politique\.json\n--- a\/\.agentkit\/politique\.json\n\+\+\+ b\/\.agentkit\/politique\.json\n@@ /);
+  assert.match(s.stdout, /^\+.*"motif": "prive"/m);
+  assert.equal(git.lance(), false);
 });
 
-test('1e. Windows : un git ou node à la racine du projet n’est pas lancé', { skip: process.platform !== 'win32' }, async () => {
-  const r = equiper(PAQUET, ['claude']);
-  regler(r, (c) => { c.gardeFous.commandes = [{ motif: 'rm -r dist', niveau: 'demander' }]; }); poser(r);
-  for (const f of ['git.cmd', 'git.bat', 'node.cmd', 'node.bat']) ecrire(r, f, `@echo off\r\ntype nul > "%~dp0${TEMOIN}"\r\n`);
-  await verifier(r);
-  kit(r, 'verifier');
-  assert.equal(existe(r, TEMOIN), false);
+test('1d. le kit ne lance rien d’autre que son Node, le shell de la ligne de hook et taskkill', () => {
+  const dossier = fileURLToPath(new URL('../skill/scripts', import.meta.url));
+  const fichiers = fs.readdirSync(dossier, { recursive: true }).filter((f) => f.endsWith('.mjs'));
+  const lanceurs = fichiers.filter((f) => /child_process/.test(lire(dossier, f)));
+  assert.deepEqual(lanceurs, ['preuve.mjs']);
+  const code = lire(dossier, 'preuve.mjs');
+  assert.equal((code.match(/\bspawn(Sync)?\(/g) ?? []).length, 2, 'un lancement de processus de plus ou de moins');
+  assert.match(code, /spawn\(commande, args,/);
+  assert.match(code, /spawn\(TASKKILL,/);
+  assert.doesNotMatch(code, /spawn\(\s*'(git|taskkill)/);
+  for (const f of fichiers) assert.doesNotMatch(lire(dossier, f), /(?<![.\w])(exec|execFile|execSync|execFileSync|fork)\(/, f);
+  assert.equal(fs.existsSync(path.join(dossier, 'garde/git.mjs')), false);
 });
 
 // Hook Codex : la racine du dépôt est cherchée dans Node, sans Git, puis le chemin enregistré y est ajouté.
@@ -1027,4 +1038,110 @@ test('2. Copilot : réglage illisible donne « non prouvé » avec la raison', a
   const v = await verifier(r);
   assert.match(v.alertes.join('\n'), /\.github\/copilot\/settings\.json est illisible/);
   assert.match(v.preuves.join('\n'), /non prouvé \(GitHub Copilot\)/);
+});
+
+// --- Tour de correction 3 ---
+
+test('2. Codex : clé échappée, tableau sur plusieurs lignes, chaîne ouverte → incertain, jamais « bloqué »', async () => {
+  const cas = {
+    'clé échappée': '[features]\n"h\\u006foks" = false\n',
+    'en-tête échappé': '["fe\\u0061tures"]\nhooks = false\n',
+    'chaîne ouverte': '[features]\nnom = "ouverte\nhooks = false\n',
+    'tableau resté ouvert': 'x = [\n"a",\n',
+  };
+  for (const [nom, toml] of Object.entries(cas)) {
+    const r = equiper(); ecrire(r, '.codex/config.toml', toml);
+    const v = await verifier(r);
+    assert.match(v.alertes.join('\n'), /\.codex\/config\.toml parle des hooks de Codex sans qu’on puisse conclure/, nom);
+    assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/, nom);
+  }
+});
+
+test('2. Codex : un tableau sur plusieurs lignes ne cache pas un réglage qui coupe les hooks', async () => {
+  const r = equiper(); ecrire(r, '.codex/config.toml', 'x = [\n  ["a"]\n]\nfeatures.hooks = false\n');
+  const v = await verifier(r);
+  assert.match(texteErreurs(v), /\.codex\/config\.toml coupe les hooks de Codex/);
+  assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/);
+});
+
+test('2. Codex : le .codex/config.toml de la racine du dépôt compte, quand le kit est dans un sous-dossier', async () => {
+  const { d, r } = sousProjet();
+  init(r, ['codex']); poser(r);
+  ecrire(d, '.codex/config.toml', '[features]\nhooks = false\n');
+  const v = await verifier(r);
+  assert.match(texteErreurs(v), /\.codex\/config\.toml coupe les hooks de Codex/);
+  assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/);
+});
+
+test('2. Copilot : disableAllHooks dans .claude/settings*.json donne « non prouvé » avec la raison', async () => {
+  for (const f of ['.claude/settings.json', '.claude/settings.local.json']) {
+    const r = equiper(); ecrire(r, f, '{"disableAllHooks": true}');
+    const v = await verifier(r);
+    assert.match(v.alertes.join('\n'), new RegExp(`${f.replace(/\./g, '\\.')}.*Copilot CLI`), f);
+    assert.match(v.preuves.join('\n'), /non prouvé \([^)]*GitHub Copilot/, f);
+    assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*GitHub Copilot/, f);
+  }
+});
+
+test('2. une IA non prouvée empêche « Tout est à jour. » et le dit', () => {
+  const r = equiper(); ecrire(r, '.codex/config.toml', '[features]\nhooks = "?"\n');
+  const s = kit(r, 'verifier');
+  assert.equal(s.status, 0, s.stderr);
+  assert.doesNotMatch(s.stdout, /Tout est à jour/);
+  assert.match(s.stdout, /À jour, mais la protection de Codex n’est pas prouvée/);
+});
+
+test('3. un fichier du contrôle en lien symbolique est réparé : le lien est remplacé, sa cible reste intacte', { skip: process.platform === 'win32' }, async () => {
+  for (const [rel, cible] of [['.agentkit/garde/regles.mjs', 'outils/regles.mjs'], [POLITIQUE, 'ailleurs/politique.json'], ['.agentkit/garde/formats.mjs', '../hors-projet-formats.mjs']]) {
+    const r = equiper(); const abs = path.join(r, rel); const vers = path.join(r, cible);
+    fs.mkdirSync(path.dirname(vers), { recursive: true }); fs.copyFileSync(abs, vers); fs.rmSync(abs); fs.symlinkSync(path.relative(path.dirname(abs), vers), abs);
+    const avant = fs.readFileSync(vers, 'utf8');
+    assert.match((await verifier(r)).erreurs.join('\n'), /lien symbolique/, rel);
+    const s = kit(r, 'brouillon');
+    assert.match(s.stdout, new RegExp(`=== LIEN SYMBOLIQUE : ${rel.replace(/\./g, '\\.')}`), rel);
+    poser(r);
+    assert.equal(fs.lstatSync(abs).isSymbolicLink(), false, rel);
+    assert.equal(fs.readFileSync(vers, 'utf8'), avant, `${rel} : la cible a été touchée`);
+    assert.deepEqual((await verifier(r)).erreurs, [], rel);
+  }
+});
+
+test('3. .agentkit ou .agentkit/garde en lien symbolique : brouillon et appliquer s’arrêtent, sans rien écrire', { skip: process.platform === 'win32' }, () => {
+  for (const [rel, vers] of [['.agentkit/garde', 'g2'], ['.agentkit', 'a2']]) {
+    const r = equiper(); fs.renameSync(path.join(r, rel), path.join(r, vers)); fs.symlinkSync(path.relative(path.dirname(path.join(r, rel)), path.join(r, vers)), path.join(r, rel));
+    for (const commande of [['brouillon'], ['appliquer', '--code', 'abcd1234']]) {
+      const s = kit(r, ...commande);
+      assert.equal(s.status, 1, `${rel} ${commande[0]}`);
+      assert.match(s.stderr, new RegExp(`${rel.replace(/\./g, '\\.')} est un lien symbolique : le supprimer soi-même`));
+    }
+    assert.equal(fs.lstatSync(path.join(r, rel)).isSymbolicLink(), true);
+  }
+});
+
+test('4. hook Claude : CLAUDE_PROJECT_DIR seul, sans remonter ; sinon racine du dépôt et chemin enregistré', { skip: process.platform === 'win32' }, () => {
+  const { d, r } = sousProjet('mon app'); init(r, ['claude']); poser(r); fs.mkdirSync(path.join(r, 'x'));
+  const { command } = json(r, CLAUDE).hooks.PreToolUse[0].hooks[0];
+  assert.doesNotMatch(command, /rev-parse|child_process/);
+  const lancer = (cwd, dossier) => { const env = { ...process.env }; delete env.CLAUDE_PROJECT_DIR; if (dossier !== undefined) env.CLAUDE_PROJECT_DIR = dossier; return parShell(command, cwd, { command: 'cat .env' }, env); };
+  for (const [cwd, dossier] of [[os.tmpdir(), r], [r], [path.join(r, 'x')], [d]]) assert.match(lancer(cwd, dossier).stdout, /"deny"/, `${cwd} ${dossier}`);
+  // un contrôle plus proche, jamais vérifié : il ne doit pas être choisi
+  ecrire(r, 'x/.agentkit/garde/garde.mjs', TEMOIN_DE(2));
+  lancer(path.join(r, 'x')); lancer(path.join(r, 'x'), path.join(r, 'x'));
+  assert.equal(existe(r, TEMOIN), false);
+  fs.mkdirSync(path.join(r, 'y'));
+  assert.equal(lancer(os.tmpdir(), path.join(r, 'y')).status, 2, 'avec la variable, ce dossier seul : introuvable donc code 2');
+  const sans = equiper(PAQUET, ['claude'], false);
+  assert.match(parShell(json(sans, CLAUDE).hooks.PreToolUse[0].hooks[0].command, sans, { command: 'cat .env' }, { ...process.env, CLAUDE_PROJECT_DIR: '' }).stdout, /"deny"/);
+  assert.equal(parShell(json(sans, CLAUDE).hooks.PreToolUse[0].hooks[0].command, os.tmpdir(), { command: 'git status' }, { ...process.env, CLAUDE_PROJECT_DIR: '' }).status, 2);
+});
+
+test('4. Claude et Codex trouvent le contrôle par la même fonction', () => {
+  const code = fs.readFileSync(fileURLToPath(new URL('../skill/scripts/adapters/hooks.mjs', import.meta.url)), 'utf8');
+  assert.match(code, /export const trouverDansLeDepot|export function trouverDansLeDepot/);
+  for (const f of ['claude', 'codex']) assert.match(fs.readFileSync(fileURLToPath(new URL(`../skill/scripts/adapters/${f}.mjs`, import.meta.url)), 'utf8'), /trouverDansLeDepot/);
+});
+
+test('5. les réglages que la preuve lit sont des fichiers protégés', async () => {
+  const { estProtege } = await import('../skill/scripts/garde/chemins.mjs');
+  for (const f of ['.github/copilot/settings.local.json', '.github/copilot/settings.json', '.codex/config.toml', '.claude/settings.local.json']) assert.equal(estProtege(f, false), true, f);
 });
