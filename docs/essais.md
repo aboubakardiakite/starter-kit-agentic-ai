@@ -21,9 +21,16 @@ Essais du 21 décembre 2026, sous Linux, dans un projet jetable qui ne contenait
 - Deux écritures du hook fonctionnent : `command: "node"` avec `args`, et une seule ligne shell `node "${CLAUDE_PROJECT_DIR}/…" claude`.
 - Le contrôle définitif (`garde.mjs`), installé avec la ligne shell, laisse passer `echo` et la lecture d'un fichier normal, et refuse la lecture d'un faux `.env`.
 
+Second essai, avec le kit installé par `appliquer` (hook en forme `node -e`, dossier avec une espace, `-p`, outils `Bash` et `Read` seulement) :
+
+- `echo` est passé. Une panne du hook l'aurait bloqué (`onFailure: "block"`), mais l'appel du hook n'a pas été observé directement.
+- La lecture d'un faux `.env` a été refusée par la règle native `Read(.env)`, et son contenu n'est pas apparu. Cet essai ne montre donc pas un refus par le hook dans sa nouvelle forme.
+
 ### Non essayé
 
 - La fenêtre de confirmation de `ask` en session interactive, dans tous les modes.
+- Un refus ou une demande venant du hook en forme `node -e`. Cette forme est testée dans un shell, hors de Claude.
+- L'exclusion de `.env.example` par les règles natives `!`.
 - `onFailure: "block"` lors d'une vraie panne du hook. Le réglage était présent, sans panne.
 - `Write`, `Edit`, `NotebookEdit`, `Grep`, `Glob`, `PowerShell` et `Monitor` dans l'outil réel. Leurs formats viennent de la documentation.
 

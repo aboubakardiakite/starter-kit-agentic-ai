@@ -42,6 +42,11 @@ export function fusionnerHooks(existant, fichier, groupe) {
   return poserCle(json, 'hooks', poserCle(hooks, 'PreToolUse', groupe ? [...autres, groupe] : autres));
 }
 
+// Commande qui trouve le contrôle depuis Node : le même texte, sans « $ », « % », « ! », accent grave ni guillemet interne, passe dans sh, cmd et PowerShell.
+// trouver : code qui définit f, le chemin du contrôle, ou appelle non(). debut : code placé avant tout le reste.
+export const chaineJs = (texte) => `'${texte.replace(/[^\w./ :,-]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}'`;
+export const lancerParNode = (ia, trouver, debut = '') => `node -e "${debut}function non(){console.error(${chaineJs(`Garde-fous introuvables : ${GARDE}`)});process.exit(2)}try{const p=require('path');${trouver}process.argv.splice(1,0,f);import(require('url').pathToFileURL(f).href).catch(non)}catch(e){non()}" ${ia}`;
+
 // Position du projet dans son dépôt Git : '' à la racine, 'dossier/' dans un sous-dossier, null sans dépôt.
 export function dansDepot(racine) {
   const reelle = fs.realpathSync(racine);

@@ -1,15 +1,16 @@
 // https://code.claude.com/docs/en/sub-agents, /hooks et /permissions
 import { niveauPour, cheminsBloques } from '../politique.mjs';
-import { GARDE, fusionnerHooks, poserCle, verifierListe, verifierObjet } from './hooks.mjs';
+import { GARDE, fusionnerHooks, lancerParNode, poserCle, verifierListe, verifierObjet } from './hooks.mjs';
 
 const OUTILS = { lecture: 'Read, Grep, Glob', edition: 'Read, Grep, Glob, Edit, Write', complet: 'Read, Grep, Glob, Edit, Write, Bash' };
 const CHEMIN = '.claude/settings.json';
 const LISTES = ['deny', 'ask'];
 const LISTE_DU_NIVEAU = { bloquer: 'deny', demander: 'ask' };
-// Une seule ligne shell, sans args : Copilot lit aussi ce fichier et comprendrait mal args.
+// Copilot lit aussi ce fichier : pas de args, qu'il comprendrait mal, et CLAUDE_PROJECT_DIR peut y manquer. Le contrôle est alors cherché en remontant depuis le dossier courant.
+const TROUVER = `let d=p.resolve(process.env.CLAUDE_PROJECT_DIR||'.'),f=p.join(d,'${GARDE}');while(require('fs').existsSync(f)===false){if(p.dirname(d)===d)non();d=p.dirname(d);f=p.join(d,'${GARDE}')}`;
 const GROUPE = {
   matcher: '^(Bash|PowerShell|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$',
-  hooks: [{ type: 'command', command: `node "\${CLAUDE_PROJECT_DIR}/${GARDE}" claude`, timeout: 10, onFailure: 'block' }],
+  hooks: [{ type: 'command', command: lancerParNode('claude', TROUVER), timeout: 10, onFailure: 'block' }],
 };
 
 // Motifs au format gitignore : un nom seul vaut à toute profondeur, « ! » exclut des règles qui le précèdent.

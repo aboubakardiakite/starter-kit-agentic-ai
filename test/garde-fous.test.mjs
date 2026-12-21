@@ -39,7 +39,7 @@ function decision(r, ia, nom, args) {
   return (o.hookSpecificOutput ?? o).permissionDecision ?? null;
 }
 // Lance la commande d'un hook comme le ferait l'outil, à travers un shell.
-const parShell = (commande, cwd, args) => spawnSync(commande, { cwd, shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_input: args, cwd }) });
+const parShell = (commande, cwd, args, env = process.env) => spawnSync(commande, { cwd, env, shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_input: args, cwd }) });
 const hookCodex = (r) => json(r, CODEX).hooks.PreToolUse.at(-1).hooks[0];
 
 // --- Proposition ---
@@ -105,9 +105,16 @@ test('un garde-fou mal écrit est refusé, car il serait inactif sans le dire', 
     [(g) => { g.mcpLecture = 'x'; }, /mcpLecture/],
     [(g) => { g.parOutil = { gemini: {} }; }, /gemini/],
     [(g) => { g.parOutil = { codex: { mpc: 'autoriser' } }; }, /mpc/],
+    [(g) => { g.chemin = [{ motif: 'prive', niveau: 'bloquer' }]; }, /champ inconnu « chemin »/],
+    [(g) => { g.famille = g.familles; delete g.familles; }, /champ inconnu « famille »/],
+    ...['/prive', '../prive', 'a/../prive', 'prive\\x', ' prive', 'prive ', 'a//b', './', '~/prive', 'C:/prive'].map((motif) => [(g) => { g.chemins = [{ motif, niveau: 'bloquer' }]; }, /gardeFous\.chemins.*ne correspondrait jamais/]),
   ]) {
     const r = projet(); init(r, ['claude']); regler(r, (c) => changer(c.gardeFous));
-    assert.throws(() => planifier(r), motif);
+    assert.throws(() => planifier(r), motif, changer.toString());
+  }
+  for (const motif of ['prive', './prive', 'prive/', 'a/**/*.sql', '**/prive', '.cache', 'a..b']) {
+    const r = projet(); init(r, ['claude']); regler(r, (c) => { c.gardeFous.chemins = [{ motif, niveau: 'bloquer' }]; });
+    assert.doesNotThrow(() => planifier(r), motif);
   }
 });
 
@@ -117,7 +124,10 @@ test('après appliquer : la copie installée décide pour chaque IA', () => {
   const r = equiper({ ...PAQUET, '.env': 'X=1' });
   const groupe = json(r, CLAUDE).hooks.PreToolUse[0];
   assert.equal(groupe.matcher, '^(Bash|PowerShell|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$');
-  assert.deepEqual(groupe.hooks, [{ type: 'command', command: 'node "${CLAUDE_PROJECT_DIR}/.agentkit/garde/garde.mjs" claude', timeout: 10, onFailure: 'block' }]);
+  const { command, ...reglages } = groupe.hooks[0];
+  assert.equal(groupe.hooks.length, 1);
+  assert.deepEqual(reglages, { type: 'command', timeout: 10, onFailure: 'block' });
+  assert.match(command, /^node -e "[^"$%`!]*" claude$/, 'même texte pour sh, cmd et PowerShell');
   const copilot = json(r, COPILOT);
   assert.equal(copilot.version, 1);
   assert.deepEqual(copilot.hooks.preToolUse, [{ type: 'command', bash: 'node ".agentkit/garde/garde.mjs" copilot', powershell: 'node ".agentkit/garde/garde.mjs" copilot', cwd: '.', timeoutSec: 10 }]);
@@ -146,10 +156,52 @@ test('les commandes des hooks fonctionnent dans un shell', () => {
     const libre = parShell(forme, cwd, { command: 'git status' });
     assert.deepEqual([libre.status, libre.stdout], [0, ''], libre.stderr);
   }
-  const claude = json(r, CLAUDE).hooks.PreToolUse[0].hooks[0].command.replace('${CLAUDE_PROJECT_DIR}', r);
-  assert.match(parShell(claude, os.tmpdir(), { command: 'cat .env' }).stdout, /"deny"/);
-  fs.rmSync(path.join(r, GARDE));
-  for (const forme of formes) assert.equal(parShell(forme, r, { command: 'git status' }).status, 2, 'contrôle absent : Codex ne refuse que sur le code 2');
+});
+
+test('hook de Claude : trouve le contrôle avec ou sans CLAUDE_PROJECT_DIR', () => {
+  const r = path.join(projet({}), "l'essai du kit"); fs.mkdirSync(path.join(r, 'a/b'), { recursive: true });
+  init(r, ['claude']); poser(r);
+  const { command } = json(r, CLAUDE).hooks.PreToolUse[0].hooks[0];
+  const lancer = (cwd, dossier, args = { command: 'cat .env' }) => {
+    const env = { ...process.env }; delete env.CLAUDE_PROJECT_DIR;
+    if (dossier !== undefined) env.CLAUDE_PROJECT_DIR = dossier;
+    return parShell(command, cwd, args, env);
+  };
+  for (const [cwd, dossier] of [[os.tmpdir(), r], [r], [path.join(r, 'a/b')], [r, ''], [os.tmpdir(), path.join(r, 'a')]]) {
+    const refus = lancer(cwd, dossier);
+    assert.deepEqual([refus.status, /"deny"/.test(refus.stdout)], [0, true], `${cwd} ${dossier} ${refus.stderr}`);
+    const libre = lancer(cwd, dossier, { command: 'git status' });
+    assert.deepEqual([libre.status, libre.stdout], [0, ''], libre.stderr);
+  }
+  const sans = lancer(projet({}));
+  assert.deepEqual([sans.status, sans.stdout], [2, '']); assert.match(sans.stderr, /Garde-fous introuvables/);
+});
+
+test('hook de Claude : l’ancienne forme installée est remplacée', () => {
+  const r = equiper(PAQUET, ['claude']); const neuf = lire(r, CLAUDE); const s = JSON.parse(neuf);
+  s.hooks.PreToolUse[0].hooks[0].command = 'node "${CLAUDE_PROJECT_DIR}/.agentkit/garde/garde.mjs" claude';
+  fs.writeFileSync(path.join(r, CLAUDE), JSON.stringify(s));
+  poser(r);
+  assert.equal(lire(r, CLAUDE), neuf);
+  assert.doesNotMatch(neuf, /\$\{CLAUDE_PROJECT_DIR\}/);
+});
+
+test('Codex : tout échec du contrôle refuse, sans dépendre du code de sortie sous Windows', () => {
+  const pannes = {
+    'contrôle absent': (r) => fs.rmSync(path.join(r, GARDE)),
+    'module abîmé': (r) => fs.writeFileSync(path.join(r, GARDE), 'ceci (n’est pas du code'),
+    'politique invalide': (r) => fs.writeFileSync(path.join(r, POLITIQUE), '{'),
+  };
+  for (const [nom, casser] of Object.entries(pannes)) for (const git of [true, false]) {
+    const r = equiper(PAQUET, ['codex'], git); casser(r);
+    const { command, commandWindows } = hookCodex(r);
+    const s = parShell(commandWindows, r, { command: 'git status' });
+    assert.equal(s.status, 0, nom);
+    const o = JSON.parse(s.stdout).hookSpecificOutput;
+    assert.deepEqual([o.hookEventName, o.permissionDecision], ['PreToolUse', 'deny'], nom);
+    assert.ok(o.permissionDecisionReason);
+    if (process.platform !== 'win32') assert.equal(parShell(command, r, { command: 'git status' }).status, 2, nom);
+  }
 });
 
 test('Codex : projet dans un sous-dossier du dépôt, ou sans dépôt', () => {
@@ -271,6 +323,52 @@ test('un ancien fichier du contrôle, disparu du kit, est retiré', () => {
   poser(r);
   assert.ok(!existe(r, vieux)); assert.ok(existe(r, GARDE));
   assert.equal(json(r, '.agentkit/manifeste.json').fichiers[vieux], undefined);
+});
+
+test('une écriture qui échoue en route est expliquée, et les règles restent au kit', { skip: process.getuid?.() === 0 }, () => {
+  const siens = '{"permissions":{"deny":["Read(./a)"]}}';
+  const r = projet({ ...PAQUET, [CLAUDE]: siens, [CODEX]: '{}' }); init(r, TOUS);
+  fs.chmodSync(path.join(r, CODEX), 0o444);
+  const s = kit(r, 'appliquer', '--code', planifier(r).code);
+  assert.equal(s.status, 1);
+  assert.match(s.stderr, /^Erreur : .*\.codex\/hooks\.json/); assert.doesNotMatch(s.stderr, /\n\s+at /);
+  assert.match(s.stderr, /Déjà écrit : .*AGENTS\.md.*\.claude\/settings\.json/); assert.match(s.stderr, /Pas écrit : \.codex\/hooks\.json/);
+  assert.ok(json(r, CLAUDE).permissions.deny.includes('Read(.env)'));
+
+  fs.chmodSync(path.join(r, CODEX), 0o644);
+  // Les fichiers déjà écrits sont connus du kit : changer d'avis n'est pas un conflit.
+  regler(r, (c) => { c.gardeFous.familles.mcp = 'bloquer'; });
+  poser(r);
+  regler(r, (c) => { c.gardeFous.familles = {}; }); poser(r);
+  assert.deepEqual(json(r, CLAUDE), JSON.parse(siens));
+  assert.deepEqual(json(r, CODEX), {}); assert.ok(!existe(r, GARDE));
+});
+
+test('un retrait qui échoue en route peut être repris', { skip: process.getuid?.() === 0 }, () => {
+  const r = equiper(); regler(r, (c) => { c.gardeFous.familles = {}; });
+  fs.chmodSync(path.join(r, CLAUDE), 0o444);
+  assert.throws(() => poser(r), /Pas écrit : .*\.claude\/settings\.json/);
+  fs.chmodSync(path.join(r, CLAUDE), 0o644);
+  poser(r);
+  assert.deepEqual(json(r, CLAUDE), {}); assert.ok(!existe(r, COPILOT));
+});
+
+test('manifeste impossible à écrire : rien d’autre n’est écrit', { skip: process.getuid?.() === 0 }, () => {
+  const r = projet({ ...PAQUET, '.agentkit/manifeste.json': '{"fichiers":{}}' }); init(r, TOUS);
+  fs.chmodSync(path.join(r, '.agentkit/manifeste.json'), 0o444);
+  assert.throws(() => poser(r), /manifeste\.json.*rien n'a été écrit/i);
+  for (const f of ['AGENTS.md', CLAUDE, GARDE]) assert.ok(!existe(r, f), f);
+});
+
+test('un manifeste trafiqué ne fait rien supprimer hors du dossier du contrôle', () => {
+  const r = equiper(); const m = json(r, '.agentkit/manifeste.json');
+  fs.mkdirSync(path.join(r, 'src'), { recursive: true }); fs.copyFileSync(path.join(r, POLITIQUE), path.join(r, 'src/app.js'));
+  fs.mkdirSync(path.join(r, '.agentkit/garde/sous')); fs.copyFileSync(path.join(r, POLITIQUE), path.join(r, '.agentkit/garde/sous/x.mjs'));
+  for (const f of ['.agentkit/garde/../../src/app.js', '.agentkit/garde/./../../src/app.js', '.agentkit/garde/sous/x.mjs', '.agentkit/garde/..\\..\\src\\app.js']) m.fichiers[f] = m.fichiers[POLITIQUE];
+  fs.writeFileSync(path.join(r, '.agentkit/manifeste.json'), JSON.stringify(m));
+  assert.deepEqual(planifier(r).plan.filter((p) => p.apres === null), []);
+  regler(r, (c) => { c.gardeFous.familles = {}; }); poser(r);
+  assert.ok(existe(r, 'src/app.js')); assert.ok(existe(r, '.agentkit/garde/sous/x.mjs')); assert.ok(!existe(r, GARDE));
 });
 
 // --- Règles natives de Claude ---

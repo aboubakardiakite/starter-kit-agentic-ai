@@ -19,6 +19,7 @@ const KO_MAX = 40;
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
 const DOSSIER_GARDE = path.posix.dirname(GARDE);
 const POLITIQUE = '.agentkit/politique.json';
+const MANIFESTE = '.agentkit/manifeste.json';
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const unix = (s) => s.replace(/\r\n/g, '\n'); // Git peut convertir les fins de ligne sous Windows
@@ -132,10 +133,11 @@ function planifierGardeFous(racine, config, manifeste, ajouter) {
     ajouter(POLITIQUE, joli(politique), true);
   }
   const depot = dansDepot(racine);
-  const regles = {}; const avertissements = [];
+  const regles = {}; const reglesAvant = {}; const avertissements = [];
   for (const [ia, { hooks }] of Object.entries(adapters)) {
     const actif = actifs && config.outils.includes(ia);
     const posees = manifeste.regles?.[ia] ?? (ia === 'claude' ? { deny: manifeste.interdits ?? [] } : {}); // interdits : ancien manifeste
+    reglesAvant[ia] = posees;
     // Le fichier partagé d'une IA non choisie n'est analysé que si le kit y a laissé quelque chose.
     const trace = () => !hooks.entier && (lire(path.join(racine, hooks.chemin))?.includes(DOSSIER_GARDE) || Object.values(posees).some((l) => l.length));
     if (!actif && !trace()) continue;
@@ -147,16 +149,19 @@ function planifierGardeFous(racine, config, manifeste, ajouter) {
     if (hooks.posees) regles[ia] = hooks.posees(existant, contexte);
     avertissements.push(...hooks.avertir({ existant, politique, depot }));
   }
-  return { politique, actifs, regles, avertissements };
+  return { politique, actifs, regles, reglesAvant, avertissements };
 }
 
+// Directement dans le dossier du contrôle : un manifeste trafiqué (« garde/../../src/app.js ») ne doit rien faire supprimer d'autre.
+const estControle = (rel) => rel.startsWith(`${DOSSIER_GARDE}/`) && /^[\w-]+\.mjs$/.test(rel.slice(DOSSIER_GARDE.length + 1));
+
 // Un fichier propre au kit et devenu inutile est supprimé : laissé en place, un hook continuerait d'agir.
-const retirable = (rel) => rel === POLITIQUE || rel.startsWith(`${DOSSIER_GARDE}/`) || Object.values(adapters).some((a) => a.hooks.entier && a.hooks.chemin === rel);
+const retirable = (rel) => rel === POLITIQUE || estControle(rel) || Object.values(adapters).some((a) => a.hooks.entier && a.hooks.chemin === rel);
 
 export function planifier(racine, remplacer = []) {
   const c = chargerConfig(racine);
   const agents = chargerAgents(racine);
-  const manifeste = lireJson(racine, '.agentkit/manifeste.json', { fichiers: {} });
+  const manifeste = lireJson(racine, MANIFESTE, { fichiers: {} });
   const plan = [];
   const ajouter = (rel, apres, entier) => {
     const avant = lire(cible(racine, rel));
@@ -210,22 +215,45 @@ export function brouillon(racine, remplacer) {
   return r;
 }
 
+function ecrireOuSupprimer(abs, contenu) {
+  if (contenu !== null) { ecrire(abs, contenu); return; }
+  fs.rmSync(abs);
+  try { fs.rmdirSync(path.dirname(abs)); } catch { /* dossier encore utilisé */ }
+}
+
+// { ia: { deny, ask } } : toutes les règles de l'un ou de l'autre.
+function unir(a, b) {
+  const listes = (ia) => ['deny', 'ask'].map((l) => [l, [...new Set([...(a[ia]?.[l] ?? []), ...(b[ia]?.[l] ?? [])])]]);
+  return Object.fromEntries(Object.keys({ ...a, ...b }).map((ia) => [ia, Object.fromEntries(listes(ia))]));
+}
+
 export function appliquer(racine, code, remplacer) {
   const r = planifier(racine, remplacer);
   const conflits = r.plan.filter((p) => p.etat === 'conflit');
   if (conflits.length) throw new Erreur(`Modifié à la main, rien n'a été écrit : ${conflits.map((p) => p.rel).join(', ')}`);
   if (code !== r.code) throw new Erreur('Code absent ou périmé, rien n\'a été écrit. Relancer brouillon et refaire valider.');
   const ecrits = r.plan.filter((p) => p.etat !== 'identique');
-  for (const p of ecrits) {
-    const abs = cible(racine, p.rel);
-    if (p.apres !== null) { ecrire(abs, p.apres); continue; }
-    fs.rmSync(abs);
-    if (!fs.readdirSync(path.dirname(abs)).length) fs.rmdirSync(path.dirname(abs));
-  }
+  const noter = (fichiers, regles) => ecrire(cible(racine, MANIFESTE), joli({ fichiers, regles }));
+
+  // Le manifeste passe d'abord, avec les règles d'avant et d'après : si une écriture échoue, le kit sait encore lesquelles sont à lui.
+  const connus = { ...r.manifeste.fichiers };
+  const regles = unir(r.garde.reglesAvant, r.garde.regles);
+  try { noter(connus, regles); } catch (e) { throw new Erreur(`${MANIFESTE} : ${e.message}. Rien n'a été écrit.`); }
+  ecrits.forEach((p, i) => {
+    try { ecrireOuSupprimer(cible(racine, p.rel), p.apres); } catch (e) {
+      try { noter(connus, regles); } catch { /* le manifeste du début suffit pour reprendre */ }
+      const noms = (l) => l.map((x) => x.rel).join(', ') || 'rien';
+      throw new Erreur(`Écriture interrompue sur ${p.rel} : ${e.message}\nDéjà écrit : ${noms(ecrits.slice(0, i))}\nPas écrit : ${noms(ecrits.slice(i))}\nCorriger la cause, puis relancer brouillon.`);
+    }
+    if (p.entier && p.apres !== null) connus[p.rel] = sha(unix(p.apres)); else delete connus[p.rel];
+  });
+
   const fichiers = Object.fromEntries(r.orphelins.map((f) => [f, r.manifeste.fichiers[f]]));
   for (const p of r.plan) if (p.entier && p.apres !== null) fichiers[p.rel] = sha(unix(p.apres));
-  ecrire(cible(racine, '.agentkit/manifeste.json'), joli({ fichiers, regles: r.garde.regles }));
-  fs.rmSync(path.join(racine, '.agentkit/brouillon'), { recursive: true, force: true });
+  try {
+    noter(fichiers, r.garde.regles);
+    fs.rmSync(path.join(racine, '.agentkit/brouillon'), { recursive: true, force: true });
+  } catch (e) { throw new Erreur(`Tout est écrit, sauf la mise à jour finale de .agentkit : ${e.message}\nCorriger la cause, puis relancer brouillon.`); }
   return ecrits.map((p) => p.rel);
 }
 
@@ -269,7 +297,6 @@ function afficherDiff(racine, p) {
   console.log(r.error || !r.stdout ? p.apres : r.stdout);
 }
 
-const estControle = (rel) => rel.startsWith(`${DOSSIER_GARDE}/`);
 const estGarde = (rel) => estControle(rel) || rel === POLITIQUE || Object.values(adapters).some((a) => a.hooks.chemin === rel);
 
 function afficherBrouillon(racine, r) {

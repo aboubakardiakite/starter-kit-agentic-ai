@@ -1,6 +1,6 @@
 // https://learn.chatgpt.com/docs/agent-configuration/subagents
 import { aDemander } from '../politique.mjs';
-import { GARDE, fusionnerHooks } from './hooks.mjs';
+import { GARDE, chaineJs, fusionnerHooks, lancerParNode } from './hooks.mjs';
 
 // Codex n'a pas de liste d'outils par agent : l'accès est une consigne, la vraie limite est le sandbox de la session.
 const CONSIGNE = {
@@ -13,16 +13,15 @@ const chaine = (s) => JSON.stringify(s).replace(/\x7f/g, '\\u007F');
 const bloc = (s) => (/'''|[\x00-\x08\x0b-\x1f\x7f]/.test(s) || s.endsWith("'") ? chaine(s) : `'''\n${s}\n'''`);
 
 const CHEMIN = '.codex/hooks.json';
-// Codex lance le hook depuis le dossier de la session et ne refuse que sur le code 2 : tout autre échec doit le rendre.
+// Codex lance le hook depuis le dossier de la session et ne refuse que sur le code 2 ou un JSON « deny ».
 function commandes(depot) {
   const rel = `${depot ?? ''}${GARDE}`;
   const posix = depot === null ? rel : `$(git rev-parse --show-toplevel)/${rel.replace(/["$`\\]/g, '\\$&')}`;
-  // Sous Windows, le shell utilisé n'est pas documenté : ce texte, sans « $ », « % » ni guillemet double, passe dans cmd comme dans PowerShell.
-  const js = rel.replace(/[^\w./ -]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   const base = depot === null ? "'.'" : "require('child_process').execFileSync('git',['rev-parse','--show-toplevel'],{encoding:'utf8'}).trim()";
-  const code = `function non(){console.error('Garde-fous introuvables');process.exit(2)}try{const f=require('path').resolve(${base},'${js}');process.argv.splice(1,0,f);import(require('url').pathToFileURL(f).href).catch(non)}catch(e){non()}`;
-  return { command: `node "${posix}" codex || exit 2`, commandWindows: `node -e "${code}" codex` };
+  return { command: `node "${posix}" codex || exit 2`, commandWindows: lancerParNode('codex', `const f=p.resolve(${base},${chaineJs(rel)});`, REFUS_WINDOWS) };
 }
+// PowerShell peut changer le code 2 en 1, que Codex laisse passer : tout échec, celui du contrôle compris, devient un « deny » avec le code 0.
+const REFUS_WINDOWS = `process.on('exit',function(c){if(c){require('fs').writeSync(1,JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:${chaineJs('Garde-fous : contrôle impossible, action refusée par prudence.')}}}));process.exitCode=0}});`;
 
 export default {
   nom: 'Codex',
