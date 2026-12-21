@@ -51,7 +51,7 @@ test('le texte et les réglages existants sont conservés', () => {
   const r = projet({ ...NODE, 'CLAUDE.md': 'Mes consignes\n', '.claude/settings.json': '{"model":"x","permissions":{"deny":["Read(./a)"],"allow":["Bash(ls)"]}}' });
   init(r, ['claude']); poser(r);
   assert.equal(lire(r, 'CLAUDE.md'), '@AGENTS.md\n\nMes consignes\n');
-  regler(r, (c) => { c.interdits = []; }); poser(r);
+  regler(r, (c) => { c.gardeFous.chemins = []; }); poser(r);
   assert.deepEqual(JSON.parse(lire(r, '.claude/settings.json')), { model: 'x', permissions: { deny: ['Read(./a)'], allow: ['Bash(ls)'] } });
   assert.equal(lire(r, 'CLAUDE.md').match(/@AGENTS/g).length, 1);
 });

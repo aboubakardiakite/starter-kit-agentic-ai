@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { scanner } from './scan.mjs';
 import adapters from './adapters/index.mjs';
+import { migrer, cheminsBloques, secretsExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
 const FIN = '<!-- agentkit:fin -->';
@@ -44,7 +45,7 @@ export function chargerConfig(racine) {
   const c = lireJson(racine, '.agentkit/config.json', null);
   if (!c) throw new Erreur('Configuration absente : lancer d\'abord init --outils …');
   verifierOutils(c.outils);
-  return { description: '', commandes: {}, regles: [], interdits: [], ...c };
+  return migrer({ description: '', commandes: {}, regles: [], ...c });
 }
 
 export function chargerAgents(racine) {
@@ -65,7 +66,7 @@ export function chargerAgents(racine) {
 export function init(racine, outils) {
   const scan = scanner(racine);
   const avant = lireJson(racine, '.agentkit/config.json', null);
-  const c = { version: 1, langue: 'fr', description: '', outils: [], commandes: {}, regles: [], interdits: scan.secrets, ...avant };
+  const c = migrer({ langue: 'fr', description: '', outils: [], commandes: {}, regles: [], ...(avant ?? { gardeFous: { chemins: scan.secrets.map((motif) => ({ motif, niveau: 'bloquer' })) } }) });
   if (outils) c.outils = [...new Set(outils)];
   verifierOutils(c.outils);
   const infos = [];
@@ -74,6 +75,8 @@ export function init(racine, outils) {
     if (!actuel) { c.commandes[nom] = { ...d, statut: 'a_valider' }; infos.push(`Commande à valider : ${nom} → ${d.commande} (${d.source})`); }
     else if (actuel.commande !== d.commande) infos.push(`Commande conservée : ${nom} → ${actuel.commande} (le scan propose ${d.commande})`);
   }
+  for (const s of secretsExposes(c, scan)) infos.push(`Secret non protégé : ${s} (le bloquer dans gardeFous.chemins ou l'ajouter à secretsIgnores)`);
+  for (const d of scan.illisibles) infos.push(`Dossier illisible, non analysé : ${d}`);
   ecrire(cible(racine, '.agentkit/config.json'), joli(c));
   ecrire(cible(racine, '.agentkit/scan.json'), joli(scan));
   ecrire(cible(racine, '.agentkit/.gitignore'), 'brouillon/\nscan.json\n');
@@ -91,7 +94,8 @@ function section(c) {
   }
   const regles = c.regles.filter((r) => r.statut === 'valide');
   if (regles.length) l.push('## Règles', '', ...regles.map((r) => `- ${r.texte}`), '');
-  if (c.interdits.length) l.push('## Ne jamais lire ni modifier', '', ...c.interdits.map((i) => `- \`${i}\``), '');
+  const bloques = cheminsBloques(c.gardeFous);
+  if (bloques.length) l.push('## Ne jamais lire ni modifier', '', ...bloques.map((i) => `- \`${i}\``), '');
   while (l.at(-1) === '') l.pop();
   return [...l, FIN].join('\n');
 }
@@ -104,7 +108,7 @@ function fusionner(avant, bloc, fichier) {
   return avant.slice(0, i) + bloc + avant.slice(j + FIN.length);
 }
 
-const interditsClaude = (interdits) => interdits.flatMap((i) => [`Read(./${i})`, `Edit(./${i})`]);
+const interditsClaude = (chemins) => chemins.flatMap((i) => [`Read(./${i})`, `Edit(./${i})`]);
 
 export function planifier(racine, remplacer = []) {
   const c = chargerConfig(racine);
@@ -137,7 +141,7 @@ export function planifier(racine, remplacer = []) {
 
     const s = lireJson(racine, '.claude/settings.json', {});
     const anciens = new Set(manifeste.interdits);
-    const voulus = interditsClaude(c.interdits);
+    const voulus = interditsClaude(cheminsBloques(c.gardeFous));
     const existants = s.permissions?.deny ?? [];
     const deny = [...new Set([...existants.filter((d) => !anciens.has(d)), ...voulus])];
     if (JSON.stringify([...deny].sort()) !== JSON.stringify([...existants].sort())) {
@@ -173,7 +177,7 @@ export function appliquer(racine, code, remplacer) {
   for (const p of ecrits) ecrire(cible(racine, p.rel), p.apres);
   const fichiers = Object.fromEntries(r.orphelins.map((f) => [f, r.manifeste.fichiers[f]]));
   for (const p of r.plan) if (p.entier) fichiers[p.rel] = sha(p.apres);
-  const interdits = r.config.outils.includes('claude') ? interditsClaude(r.config.interdits) : r.manifeste.interdits;
+  const interdits = r.config.outils.includes('claude') ? interditsClaude(cheminsBloques(r.config.gardeFous)) : r.manifeste.interdits;
   ecrire(cible(racine, '.agentkit/manifeste.json'), joli({ fichiers, interdits }));
   fs.rmSync(path.join(racine, '.agentkit/brouillon'), { recursive: true, force: true });
   return ecrits.map((p) => p.rel);
@@ -188,13 +192,15 @@ export function verifier(racine) {
   }
   const scan = scanner(racine);
   const vus = scan.commandes;
+  for (const x of secretsExposes(r.config, scan)) alertes.push(`Secret non protégé : ${x}`);
+  for (const d of scan.illisibles) alertes.push(`Dossier illisible, non analysé : ${d}`);
   for (const f of scan.fichiersIA) if (f.ko > KO_MAX) alertes.push(`${f.chemin} pèse ${f.ko} Ko et peut être chargé à chaque session : à alléger`);
   for (const [nom, v] of Object.entries(r.config.commandes)) {
     if (v.statut === 'valide' && v.source !== 'utilisateur' && !vus[nom]) erreurs.push(`commande ${nom} introuvable dans ${v.source}`);
   }
   const texte = lire(path.join(racine, 'AGENTS.md')) ?? '';
   for (const [, ref] of texte.matchAll(/`([\w.@-]+(?:\/[\w.@-]+)+\/?)`/g)) {
-    if (!r.config.interdits.includes(ref) && !fs.existsSync(path.join(racine, ref))) alertes.push(`AGENTS.md cite ${ref}, qui n'existe pas`);
+    if (!cheminsBloques(r.config.gardeFous).includes(ref) && !fs.existsSync(path.join(racine, ref))) alertes.push(`AGENTS.md cite ${ref}, qui n'existe pas`);
   }
   if (r.lignes > LIGNES_MAX) alertes.push(`section générée de ${r.lignes} lignes, viser ${LIGNES_MAX} au maximum`);
   for (const f of r.orphelins) alertes.push(`${f} ne correspond plus à la configuration, à supprimer si inutile`);

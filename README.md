@@ -35,7 +35,7 @@ Tes choix sont dans `.agentkit/`, à versionner. Ton texte hors des repères `ag
 ## Limites
 
 - La validation repose sur l'IA, qui doit te demander avant `appliquer`. Garde les demandes d'autorisation de commandes actives.
-- Les fichiers interdits sont bloqués dans les réglages de Claude Code. Pour Copilot et Codex, ce sont des consignes. Aucun des deux ne remplace une bonne gestion des secrets.
+- Les chemins à bloquer (`gardeFous.chemins`) sont bloqués dans les réglages de Claude Code. Pour Copilot et Codex, ce sont des consignes. Aucun des deux ne remplace une bonne gestion des secrets.
 - Codex ne limite pas les outils par agent : l'accès « lecture » y est une consigne.
 - Claude Code lit `AGENTS.md` seul à partir de la version 2.1.277. Avant, crée un `CLAUDE.md` contenant `@AGENTS.md`.
 

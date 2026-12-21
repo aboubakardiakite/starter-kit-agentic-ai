@@ -11,22 +11,41 @@ const GRADLE = ['build.gradle.kts', 'build.gradle'];
 const lire = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
 const existe = (...p) => fs.existsSync(path.join(...p));
 
+const SECRET = /^\.env(\..+)?$/;
+const MODELE = /(example|sample|template|dist)$/;
+const INDICES_BASE = [/(^|\/)prisma\/schema\.prisma$/, /\.sql$/, /(^|\/)(docker-)?compose[^/]*\.ya?ml$/];
+const INDICES_DEPLOIEMENT = [/(^|\/)(firebase\.json|vercel\.json|netlify\.toml|fly\.toml)$/, /\.tf$/];
+
+// Un seul parcours : modules (profondeur limitée), secrets et indices (dossiers entiers, hors liens symboliques).
 function parcourir(racine) {
-  const dossiers = [];
-  const visiter = (rel, niveau, gradleParent = false) => {
-    const entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true });
+  const dossiers = []; const secrets = []; const illisibles = [];
+  const indices = { base: [], deploiement: [] };
+  const visiter = (rel, niveau, module, gradleParent, dansIndice) => {
+    let entrees;
+    try { entrees = fs.readdirSync(path.join(racine, rel), { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1)); } catch { illisibles.push(rel); return; }
     const fichiers = entrees.filter((e) => e.isFile()).map((e) => e.name);
-    dossiers.push({ rel, fichiers, gradleParent });
-    const mobile = fichiers.includes('pubspec.yaml') || /"react-native"/.test(lire(path.join(racine, rel, 'package.json')));
+    const chemin = (nom) => path.posix.join(rel, nom);
+    for (const f of fichiers) {
+      if (SECRET.test(f) && !MODELE.test(f)) secrets.push(chemin(f));
+      if (dansIndice) continue;
+      if (INDICES_BASE.some((r) => r.test(chemin(f)))) indices.base.push(chemin(f));
+      if (INDICES_DEPLOIEMENT.some((r) => r.test(chemin(f)))) indices.deploiement.push(chemin(f));
+    }
+    if (module) dossiers.push({ rel, fichiers, gradleParent });
+    const pkg = fichiers.includes('package.json') && (module || niveau <= PROFONDEUR) ? lire(path.join(racine, rel, 'package.json')) : '';
+    if (/"deploy"\s*:/.test(pkg)) indices.deploiement.push(chemin('package.json'));
+    const mobile = fichiers.includes('pubspec.yaml') || /"react-native"/.test(pkg);
     const gradle = gradleParent || GRADLE.some((f) => fichiers.includes(f));
-    if (niveau >= PROFONDEUR) return;
     for (const e of entrees) {
-      if (mobile && NATIFS.has(e.name)) continue;
-      if (e.isDirectory() && !IGNORES.has(e.name) && !e.name.startsWith('.')) visiter(path.posix.join(rel, e.name), niveau + 1, gradle);
+      if (!e.isDirectory() || IGNORES.has(e.name) || e.name.startsWith('.')) continue;
+      const enfant = chemin(e.name);
+      const indice = !dansIndice && (e.name === 'migrations' || e.name === 'k8s');
+      if (indice) indices[e.name === 'k8s' ? 'deploiement' : 'base'].push(`${enfant}/`);
+      visiter(enfant, niveau + 1, module && niveau < PROFONDEUR && !(mobile && NATIFS.has(e.name)), gradle, dansIndice || indice);
     }
   };
-  visiter('', 0);
-  return dossiers;
+  visiter('', 0, true, false, false);
+  return { dossiers, secrets, illisibles, indices };
 }
 
 const FRAMEWORKS_NODE = { next: 'Next.js', nuxt: 'Nuxt', '@angular/core': 'Angular', react: 'React', vue: 'Vue', svelte: 'Svelte', '@nestjs/core': 'NestJS', express: 'Express', fastify: 'Fastify', 'react-native': 'React Native', 'firebase-functions': 'Firebase Functions', prisma: 'Prisma', typeorm: 'TypeORM' };
@@ -104,7 +123,7 @@ function analyserDossier(racine, { rel, fichiers, gradleParent }) {
 }
 
 export function scanner(racine) {
-  const dossiers = parcourir(racine);
+  const { dossiers, secrets, illisibles, indices } = parcourir(racine);
   const modules = dossiers.map((d) => analyserDossier(racine, d)).filter(Boolean);
   const commandes = {};
   for (const m of modules) {
@@ -121,9 +140,9 @@ export function scanner(racine) {
       ...(fs.existsSync(wf) ? fs.readdirSync(wf).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`) : []),
       ...['.gitlab-ci.yml', 'Jenkinsfile', 'azure-pipelines.yml'].filter((f) => existe(racine, f)),
     ],
-    secrets: dossiers.flatMap(({ rel, fichiers }) => fichiers
-      .filter((f) => /^\.env(\..+)?$/.test(f) && !/(example|sample|template|dist)$/.test(f))
-      .map((f) => path.posix.join(rel, f))),
+    secrets,
+    illisibles,
+    indices,
     fichiersIA: ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.claude/agents', '.github/agents', '.codex/agents', '.cursor/rules'].filter((f) => existe(racine, f)).map((f) => {
       const st = fs.statSync(path.join(racine, f));
       return st.isFile() ? { chemin: f, ko: Math.round(st.size / 1024), lignes: lire(path.join(racine, f)).split('\n').length } : { chemin: f };
