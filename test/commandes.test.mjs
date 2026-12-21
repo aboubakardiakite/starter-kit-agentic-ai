@@ -49,7 +49,7 @@ test('le texte cité ne devient pas une commande', () => {
 test('substitutions exécutées', () => {
   for (const t of ['echo "$(git push)"', 'echo `git push`', 'echo "`git push`"', 'A=$(git push)', 'A=(x $(git push))', 'echo ${X:-$(git push)}',
     'echo "${X:-$(git push)}"', 'cat <(git push)', 'tee >(git push)', 'echo $(( $(git push) + 1 ))', 'ls > $(git push)', 'echo $(echo "$(git push)")',
-    'echo `echo \\`git push\\``', 'for f in $(git push); do ls; done', 'case $(git push) in a) ls;; esac', 'case a in $(git push)) ls;; esac', '[[ $(git push) ]]', 'cat <<EOF\n$(git push)\nEOF', 'cat <<< "$(git push)"',
+    'echo `echo \\`git push\\``', 'for f in $(git push); do ls; done', 'case $(git push) in a) ls;; esac', 'case a in $(git push)) ls;; esac', 'echo ${x:-<(git push)}', 'a=${x:->(git push)}', 'echo ${x:-${y:-<(git push)}}', '[[ $(git push) ]]', 'cat <<EOF\n$(git push)\nEOF', 'cat <<< "$(git push)"',
     '$((git push); ls)', 'echo ${ git push; }']) contient(t, PUSH);
 });
 
@@ -79,8 +79,24 @@ test('xargs reçoit ses arguments par le tube', () => {
   doute('git ls-files | xargs rm');
 });
 
+test('xargs -I lance une commande par ligne', () => {
+  assert.deepEqual(mots(`printf 'a\\n../x\\n' | xargs -I{} rm -rf {}`).slice(1), [['rm', '-rf', 'a'], ['rm', '-rf', '../x']]);
+  assert.deepEqual(mots(`printf 'a\\0../x' | xargs -0 -I % rm %/f`).slice(1), [['rm', 'a/f'], ['rm', '../x/f']]);
+  assert.deepEqual(mots(`printf 'ls\\ngit push\\n' | xargs -I{} sh -c '{}'`).slice(1), [['ls'], PUSH]);
+  const long = `${'a/'.repeat(1500)}../x`;
+  contient(`echo ${long} | xargs -I{} rm {}`, ['rm', long]);
+});
+
+test('dossier de travail changé par un préfixe', () => {
+  assert.deepEqual(mots('env -C / rm -rf home'), [['cd', '/'], ['rm', '-rf', 'home']]);
+  for (const t of ['env --chdir=.. rm x', 'env --chdir .. rm x', 'sudo -D .. rm x', 'sudo --chdir=.. rm x', 'sudo env -C.. rm x']) assert.deepEqual(mots(t), [['cd', '..'], ['rm', 'x']], t);
+  assert.deepEqual(decouper('env -C / cat < .env').appels[1].redirections, ['.env']);
+  for (const t of ['env -C "$D" rm x', 'sudo -R /mnt rm x', 'sudo --chroot=/mnt rm x']) { contient(t, ['rm', 'x']); doute(t); }
+  doute('env -C / rm x', false);
+});
+
 test('interpréteurs imbriqués', () => {
-  for (const t of ['sh -c "git push"', `zsh -lc 'git push'`, `dash -c 'git push'`, 'bash -o pipefail -c "git push"', `/bin/bash -xc "bash -c 'git push'"`, `sudo bash -c "git push" > log`,
+  for (const t of ['sh -c "git push"', `zsh -lc 'git push'`, `dash -c 'git push'`, 'bash -o pipefail -c "git push"', `bash -oc pipefail 'git push'`, `bash -oOc pipefail extglob 'git push'`, `sh -oec pipefail 'git push'`, `zsh --emulate sh -c 'git push'`, `zsh -oerrexit -c 'git push'`, `/bin/bash -xc "bash -c 'git push'"`, `sudo bash -c "git push" > log`,
     `echo "git push" | sh`, `printf 'git %s\\n' push | bash -s`, `bash <<'EOF'\ngit push\nEOF`, `sh <<< "git push"`, `cat <<EOF | sh\ngit push\nEOF`, `eval "git push"`, 'eval git push',
     `trap 'git push' EXIT`, `find . -exec git push \\;`, `find . -exec sh -c 'git push' {} +`, 'cmd /c git push', 'pwsh -Command "git push"']) contient(t, PUSH);
   doute(`echo "git push" | sh`, false);
@@ -110,6 +126,12 @@ test('entrée reçue', () => {
   assert.equal(decouper('cat <<EOF\na\nEOF').appels[0].entree, 'a\n');
   assert.deepEqual(mots('cat <<A <<B\n1\nA\n2\nB\ngit push'), [['cat'], PUSH]);
   doute('cat <<EOF\nsans fin');
+  doute('cat <<EOF\nE\\\nOF\nls'); // dash ne joint pas les lignes
+  doute('cat <<EOF\na \\\nb\nEOF', false);
+  assert.deepEqual(mots('cat <<EOF\nE\\\nOF\ngit push\nEOF'), [['cat'], PUSH, ['EOF']]);
+  assert.deepEqual(mots('cat <<EOF\nfoo\\\nEOF\nrm x\nEOF\ngit push'), [['cat'], PUSH]);
+  assert.deepEqual(mots('cat <<EOF\nfoo\\\\\nEOF\ngit push'), [['cat'], PUSH]);
+  assert.deepEqual(mots(`cat <<'EOF'\nfoo\\\nEOF\ngit push`), [['cat'], PUSH]);
 });
 
 test('entrée inconnue : seulement un tube au contenu imprévisible', () => {
@@ -154,6 +176,12 @@ test('ne lève jamais et finit vite sur toute entrée', () => {
   let t = 'git push';
   for (let i = 0; i < 30; i += 1) t = `bash -c "$(${t})"`;
   doute(t);
+  for (const t of [`echo '${'a;'.repeat(5000)}' | { ${'sh;'.repeat(5000)} }`, `echo '${'a '.repeat(5000)}' | { ${'xargs b;'.repeat(5000)} }`, `echo '${'a'.repeat(5000)}' | xargs -I{} b ${'{}'.repeat(5000)}`,
+    `cat <<EOF\n${'a\\\n'.repeat(100000)}EOF`, `${'xargs '.repeat(100000)}rm`, `printf '${'a\\n'.repeat(5000)}' | xargs -I{} b ${'{} '.repeat(5000)}`, `echo '${`printf ${'%sabc'.repeat(100)}${' x'.repeat(400)};`.repeat(20)}' | { ${'sh;'.repeat(5000)} }`]) {
+    const depart = Date.now();
+    doute(t);
+    assert.ok(Date.now() - depart < 3000, `${t.slice(0, 20)} : ${Date.now() - depart} ms`);
+  }
   const alphabet = ['$', '(', ')', '`', '"', "'", '\\', '{', '}', '<', '>', '|', '&', ';', '\n', ' ', '#', '=', 'a', 'case ', ' in ', 'esac', '[[', ']]', 'sh -c ', 'EOF', '<<', '-', '%s', 'echo ', 'xargs ', '!'];
   let graine = 7;
   for (let k = 0; k < 20000; k += 1) {
