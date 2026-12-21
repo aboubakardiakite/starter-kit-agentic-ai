@@ -1,5 +1,6 @@
 // Quels arguments d'un programme désignent des fichiers, et lesquels il peut modifier. Aucun accès disque.
 import { nomModele } from './chemins.mjs';
+import { sansFichiersUtilises } from './java.mjs';
 import { INTERPRETES, finOptions, lireGit, parmi } from './programmes.mjs';
 
 // Programmes qui affichent leurs arguments, ou ne regardent que les noms et les droits des fichiers.
@@ -56,11 +57,11 @@ function argumentsFind(args) {
 const RSYNC_COMMANDE = /^(-[a-zA-Z]*e|--rsh)$/;
 export const commandeRsync = (args) => args.find((a) => a.startsWith('--rsh='))?.slice(6) ?? args.find((_, i) => RSYNC_COMMANDE.test(args[i - 1] ?? ''));
 
-// Retire les valeurs utilisées sans être affichées : clé d'identité de ssh, commande de rsync (jugée à part).
+// Retire les valeurs utilisées sans être affichées : clé d'identité de ssh, réglages de Maven, commande de rsync (jugée à part).
 function sansValeursNeutres(nom, args) {
   if (/^(ssh|scp|sftp)$/.test(nom)) return args.filter((a, i) => args[i - 1] !== '-i' && !/^-i./.test(a) && !/^(-o)?IdentityFile[= ]/i.test(a));
   if (nom === 'rsync') return args.filter((a, i) => !RSYNC_COMMANDE.test(args[i - 1] ?? '') && !a.startsWith('--rsh='));
-  return args;
+  return sansFichiersUtilises(nom, args);
 }
 
 // Destination d'une copie dont l'unique source est un modèle : cp .env.example .env

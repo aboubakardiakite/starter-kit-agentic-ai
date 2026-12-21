@@ -18,7 +18,7 @@ const SOURCE = fileURLToPath(new URL('../skill/scripts/garde', import.meta.url))
 const TOUS = ['claude', 'copilot', 'codex'];
 const CLAUDE = '.claude/settings.json'; const COPILOT = '.github/hooks/agentkit.json'; const CODEX = '.codex/hooks.json';
 const GARDE = '.agentkit/garde/garde.mjs'; const POLITIQUE = '.agentkit/politique.json';
-const TOUJOURS = ['mcp', 'protection', 'push', 'push-force', 'secrets', 'suppression', 'suppression-hors-projet'];
+const TOUJOURS = ['deploiement', 'mcp', 'protection', 'push', 'push-force', 'secrets', 'suppression', 'suppression-hors-projet'];
 const PAQUET = { 'package.json': '{"scripts":{"test":"jest"}}' };
 
 function projet(fichiers = PAQUET, git = true) {
@@ -54,7 +54,6 @@ test('init propose les familles utiles au projet, selon les indices du scan', ()
   assert.equal(config.gardeFous.familles.push, 'demander');
   assert.equal(config.gardeFous.familles.secrets, 'bloquer');
   assert.match(infos.join('\n'), /Garde-fous proposés/);
-  assert.deepEqual(familles(init(projet({ 'firebase.json': '{}' }), TOUS).config), [...TOUJOURS, 'deploiement'].sort());
   assert.deepEqual(familles(init(projet({ 'a/schema.sql': '' }), TOUS).config), [...TOUJOURS, 'base-modification', 'base-suppression'].sort());
 });
 
@@ -579,8 +578,8 @@ test('verifier suit les niveaux par IA et ne prouve pas une famille autorisée o
   assert.match(preuves, /^suppression : accord demandé \(Claude Code\), autorisé \(GitHub Copilot\), bloqué \(Codex\)$/m);
   assert.equal(v.alertes.filter((a) => /Non protégé, par choix/.test(a)).length, 1);
   assert.match(v.alertes.join('\n'), /Non protégé, par choix : .*push.*mcp|Non protégé, par choix : .*mcp.*push/);
-  assert.match(v.alertes.join('\n'), /Non activé, rien trouvé dans le projet : .*base-modification.*deploiement/);
-  assert.doesNotMatch(v.alertes.join('\n'), /par choix : .*(base-|deploiement)/);
+  assert.match(v.alertes.join('\n'), /Non activé, rien trouvé dans le projet : .*base-modification/);
+  assert.doesNotMatch(v.alertes.join('\n'), /par choix : .*base-/);
 });
 
 test('verifier signale un hook retiré à la main', async () => {
@@ -1292,4 +1291,58 @@ test('Codex : un config.toml qui n’est pas en UTF-8 donne « non prouvé », j
     fs.writeFileSync(path.join(r, '.codex/config.toml'), octets); const v = await verifier(r);
     assert.deepEqual(v.nonProuvees, ['codex']); assert.match(v.alertes.join('\n'), /\.codex\/config\.toml est illisible/); assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/);
   }
+});
+
+// --- Projet Java Maven à plusieurs modules ---
+
+const JAVA = {
+  'pom.xml': '<project><modules><module>api</module><module>coeur</module><module>base</module></modules></project>', mvnw: '', 'docker-compose.yml': '',
+  'api/pom.xml': '<project/>', 'coeur/pom.xml': '<project/>', 'base/pom.xml': '<project/>',
+  'api/src/main/resources/application-local.yml': 'motdepasse: factice', 'coeur/src/main/resources/application-local.yml': '', 'settings.xml': '',
+};
+const REGLES_JAVA = [{ motif: '**/application-local*.yml', niveau: 'bloquer' }, { motif: '**/settings.xml', niveau: 'bloquer' }];
+const bash = (r, ia, command) => decision(r, ia, ia === 'copilot' ? 'bash' : 'Bash', ia === 'copilot' ? JSON.stringify({ command }) : { command });
+
+test('projet Java : règles proposées à la création, montrées, puis appliquées par chaque IA', async () => {
+  const r = projet(JAVA);
+  const { config, infos } = init(r, TOUS);
+  assert.deepEqual(config.gardeFous.chemins, REGLES_JAVA);
+  assert.deepEqual(Object.keys(config.commandes).sort(), ['build', 'test']);
+  const message = infos.find((i) => /souvent des mots de passe/.test(i));
+  assert.match(message, /^3 fichiers .*sans être ouverts.*\*\*\/application-local\*\.yml.*\*\*\/settings\.xml.*gardeFous\.chemins/);
+  assert.match(kit(r, 'brouillon').stdout, /Règle personnelle, chemin \*\*\/application-local\*\.yml : bloquer/);
+  poser(r);
+  for (const ia of TOUS) {
+    assert.equal(bash(r, ia, 'cat api/src/main/resources/application-local.yml'), 'deny', ia);
+    assert.equal(bash(r, ia, './mvnw liquibase:dropAll -pl base'), 'deny', ia);
+    assert.equal(bash(r, ia, './mvnw liquibase:update'), ia === 'codex' ? 'deny' : 'ask', ia);
+    assert.equal(bash(r, ia, './mvnw -s settings.xml package'), null, ia);
+  }
+  const v = await verifier(r);
+  assert.deepEqual(v.erreurs, []);
+  assert.match(v.alertes.join('\n'), /chemin \*\*\/application-local\*\.yml n’est pas simulée \(motif avec joker\)/);
+});
+
+test('projet Java déjà configuré : les fichiers sont signalés, aucune règle n’est ajoutée', () => {
+  const r = projet(JAVA); init(r, ['claude']);
+  assert.doesNotMatch(init(r).infos.join('\n'), /mots de passe/, 'déjà couverts');
+  regler(r, (c) => { c.gardeFous.chemins = [REGLES_JAVA[1]]; });
+  const { config, infos } = init(r);
+  assert.deepEqual(config.gardeFous.chemins, [REGLES_JAVA[1]]);
+  assert.match(infos.join('\n'), /^2 fichiers .*mots de passe.*Aucune règle n’a été ajoutée.*\*\*\/application-local\*\.yml/m);
+  regler(r, (c) => { c.secretsIgnores = ['api/src/main/resources/application-local.yml']; });
+  assert.match(init(r).infos.join('\n'), /^1 fichier contient souvent/m);
+  const v1 = projet({ ...JAVA, '.agentkit/config.json': JSON.stringify({ version: 1, outils: ['claude'], interdits: [] }) });
+  assert.deepEqual(init(v1).config.gardeFous.chemins, []);
+});
+
+test('déploiement : toujours proposé, jamais remis après un retrait, et dit « par choix »', async () => {
+  const r = equiper();
+  assert.equal(json(r, '.agentkit/config.json').gardeFous.familles.deploiement, 'demander');
+  regler(r, (c) => { delete c.gardeFous.familles.deploiement; });
+  assert.equal(init(r).config.gardeFous.familles.deploiement, undefined);
+  poser(r);
+  const alertes = (await verifier(r)).alertes.join('\n');
+  assert.match(alertes, /Non protégé, par choix : .*deploiement/);
+  assert.doesNotMatch(alertes, /rien trouvé dans le projet : .*deploiement/);
 });

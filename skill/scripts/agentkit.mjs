@@ -12,7 +12,7 @@ import { Erreur } from './erreur.mjs';
 import { cible, ecrire, exigerUtf8, garderBom, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
 import { verifierPlan } from './verification.mjs';
 import { ACCES, AGENTS, chargerAgents, chargerTous, code, controlerAgents, essai, exiger, lignesEssais, nomCommandeValide } from './agents.mjs';
-import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes } from './politique.mjs';
+import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes, sensiblesExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
 const FIN = '<!-- agentkit:fin -->';
@@ -51,6 +51,18 @@ function refuserLiens(racine) {
   contenu(DOSSIER_GARDE).forEach(refuser);
 }
 
+// Règles pour les fichiers qui contiennent souvent des mots de passe : ajoutées à la création de la configuration, seulement signalées ensuite.
+function protegerSensibles(c, scan, creation) {
+  const exposes = sensiblesExposes(c, scan);
+  if (!exposes.length) return [];
+  const motifs = [...new Set(exposes.map((s) => s.motif))].sort(); const n = exposes.length;
+  if (creation) c.gardeFous.chemins.push(...motifs.map((motif) => ({ motif, niveau: 'bloquer' })));
+  const debut = `${n} ${n > 1 ? 'fichiers contiennent' : 'fichier contient'} souvent des mots de passe (repérés par leur nom, sans être ouverts)`;
+  return [creation
+    ? `${debut}. Lecture et modification par l'IA bloquées par ces règles : ${motifs.join(', ')}. Pour changer le niveau ou retirer une règle : gardeFous.chemins dans ${CONFIG}`
+    : `${debut} et ne sont pas protégés : ${exposes.map((s) => s.chemin).join(', ')}. Aucune règle n’a été ajoutée. Pour les bloquer, ajouter à gardeFous.chemins : ${motifs.join(', ')} ; pour ne plus les signaler, les ajouter à secretsIgnores`];
+}
+
 export function init(racine, outils) {
   refuserLiens(racine);
   const scan = scanner(racine);
@@ -69,6 +81,7 @@ export function init(racine, outils) {
     else if (actuel.commande !== d.commande) infos.push(`Commande conservée : ${nom} → ${actuel.commande} (le scan propose ${d.commande})`);
   }
   for (const s of secretsExposes(c, scan)) infos.push(`Secret non protégé : ${s} (le bloquer dans gardeFous.chemins ou l'ajouter à secretsIgnores)`);
+  infos.push(...protegerSensibles(c, scan, avant === null));
   for (const d of scan.illisibles) infos.push(`Dossier illisible, non analysé : ${d}`);
   ecrire(cible(racine, CONFIG), garderBom(lire(racine, CONFIG), joli(c)));
   ecrire(cible(racine, '.agentkit/scan.json'), joli(scan));

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
 import { developper, dossierRegenerable, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
+import { effetsProprietes } from './java.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lireScript, resoudreDossiers } from './lanceurs.mjs';
@@ -219,6 +220,7 @@ class Juge {
     const resultat = decouper(texte); const { appels, douteux, incomplet } = resultat; const suivre = creerSuivi(appels);
     if (incomplet) this.depasser('Commande trop longue ou trop imbriquée');
     if (douteux) this.douter(textesDouteux(texte, resultat, suivre, ctx.parametres));
+    for (const [famille, quoi] of effetsProprietes(resultat.horsAppels.affectations)) this.signaler(famille, quoi);
     if (ouvreListeSecrete(appels, suivre)) this.douter({ general: '', secrets: '.env' });
     const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, programmes: null, texte, suivre, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
     for (const appel of appels) {

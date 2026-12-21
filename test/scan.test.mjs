@@ -114,3 +114,67 @@ test('correspondance des motifs', () => {
   assert.ok(correspond('secrets', 'secrets/x/y'));
   assert.ok(!correspond('secrets', 'secrets2'));
 });
+
+// --- Projets Java à plusieurs modules ---
+
+const pom = (...modules) => `<project><!-- <module>ancien</module> --><modules>${modules.map((m) => `<module>${m}</module>`).join('')}</modules></project>`;
+const MAVEN = {
+  'pom.xml': pom('api', 'coeur', 'outils/pom.xml'), mvnw: '', 'docker-compose.yml': '', 'api/pom.xml': '<project>quarkus</project>', 'coeur/pom.xml': '<project/>', 'outils/pom.xml': '<project/>',
+  'api/src/main/resources/application-local.yml': 'motdepasse: factice',
+};
+const noms = (r) => Object.keys(scanner(r).commandes).sort();
+
+test('Maven : les modules déclarés par un parent n’ajoutent ni build ni test', () => {
+  const r = projet({ ...MAVEN, 'ancien/pom.xml': '<project/>', 'coeur/package.json': '{"scripts":{"test":"jest"}}' });
+  const { commandes, modules } = scanner(r);
+  assert.deepEqual(noms(r), ['ancien:build', 'ancien:test', 'build', 'coeur:install', 'coeur:test', 'test']);
+  assert.equal(commandes.build.commande, './mvnw package');
+  assert.equal(commandes['ancien:build'].commande, 'mvn package');
+  assert.equal(commandes['coeur:test'].commande, 'npm run test');
+  assert.deepEqual(modules.map((m) => m.dossier), ['.', 'ancien', 'api', 'coeur', 'outils']);
+});
+
+test('Maven : parents imbriqués, dossier voisin, module qui se cite lui-même', () => {
+  assert.deepEqual(noms(projet({ 'pom.xml': pom('a'), 'a/pom.xml': pom('b', '../c'), 'a/b/pom.xml': '', 'c/pom.xml': '' })), ['build', 'test']);
+  assert.deepEqual(noms(projet({ 'x/pom.xml': pom('.', '${module}') })), ['x:build', 'x:test']);
+});
+
+test('Gradle : les sous-projets de settings.gradle n’ajoutent ni build ni test', () => {
+  const g = 'plugins { id("java") }';
+  const r = projet({ 'settings.gradle': "/* include 'autre' */\ninclude 'api', ':libs:coeur'\n// include 'autre'\nincludeBuild 'plugins'", gradlew: '', 'api/build.gradle': g, 'libs/coeur/build.gradle': g, 'autre/build.gradle': g, 'plugins/settings.gradle': '', 'plugins/build.gradle': g });
+  assert.deepEqual(noms(r), ['autre:build', 'autre:test', 'build', 'plugins:build', 'plugins:test', 'test']);
+  assert.equal(scanner(r).commandes.build.commande, './gradlew build');
+  assert.deepEqual(noms(projet({ 'settings.gradle.kts': 'include(\n  ":api",\n  ":web",\n)', 'build.gradle.kts': g, 'api/build.gradle.kts': g, 'web/build.gradle.kts': g, 'buildSrc/build.gradle.kts': g })), ['build', 'test']);
+  // Liste calculée : impossible à lire, seuls les dossiers qui ont leurs propres réglages restent indépendants.
+  assert.deepEqual(noms(projet({ 'settings.gradle': 'dossiers.each { include it }', 'a/build.gradle': g, 'b/build.gradle': g, 'b/settings.gradle': '' })), ['b:build', 'b:test', 'build', 'test']);
+  assert.deepEqual(noms(projet({ 'a/settings.gradle': "includeFlat 'b'", 'a/build.gradle': g, 'b/build.gradle': g })), ['a:build', 'a:test']);
+  const debut = Date.now();
+  assert.deepEqual(noms(projet({ 'settings.gradle': `include '${':a'.repeat(100_000)}'`, 'a/build.gradle': g })), ['build', 'test']);
+  assert.ok(Date.now() - debut < 2000, `${Date.now() - debut} ms`);
+});
+
+test('une commande déjà validée d’un module couvert par son parent n’est pas une erreur', async () => {
+  const r = projet(MAVEN);
+  init(r, ['claude']);
+  regler(r, (c) => {
+    for (const m of ['api', 'disparu']) c.commandes[`${m}:build`] = { commande: 'mvn package', source: `${m}/pom.xml`, dossier: m, statut: 'valide' };
+  });
+  const erreurs = (await verifier(r)).erreurs.join('\n');
+  assert.doesNotMatch(erreurs, /api:build/);
+  assert.match(erreurs, /commande disparu:build introuvable/);
+  assert.equal(init(r).config.commandes['api:build'].statut, 'valide');
+});
+
+test('fichiers Java qui contiennent souvent des mots de passe : relevés par leur nom, sans être ouverts', () => {
+  const r = projet({
+    ...MAVEN, 'coeur/src/application-dev.properties': '', 'coeur/src/application-development.yaml': '', 'settings.xml': '', '.mvn/settings.xml': '', 'db/liquibase.properties': '', 'db/flyway.conf': '', 'db/flyway.toml': '',
+    'api/src/main/resources/application.yml': '', 'api/src/main/resources/application-prod.yml': '', 'target/classes/application-local.yml': '', 'src/application-local.java': '',
+  });
+  const s = scanner(r);
+  assert.deepEqual(s.sensibles.map((x) => `${x.chemin} ${x.motif}`).sort(), [
+    '.mvn/settings.xml **/settings.xml', 'api/src/main/resources/application-local.yml **/application-local*.yml', 'coeur/src/application-dev.properties **/application-dev*.properties', 'coeur/src/application-development.yaml **/application-dev*.yaml',
+    'db/flyway.conf **/flyway.conf', 'db/flyway.toml **/flyway.toml', 'db/liquibase.properties **/liquibase.properties', 'settings.xml **/settings.xml',
+  ]);
+  for (const { chemin, motif } of s.sensibles) assert.ok(correspond(motif, chemin), chemin);
+  assert.doesNotMatch(JSON.stringify(s), /factice/);
+});

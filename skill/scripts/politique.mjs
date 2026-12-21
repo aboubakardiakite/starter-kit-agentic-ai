@@ -9,9 +9,9 @@ export const NIVEAUX = ['bloquer', 'demander', 'autoriser'];
 const VIDE = () => ({ familles: {}, chemins: [], commandes: [], mcpLecture: [], parOutil: {} });
 const estObjet = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 
-// Familles utiles au projet, au niveau par défaut. Base et déploiement seulement si le scan en a trouvé des indices.
+// Familles utiles au projet, au niveau par défaut. Base seulement si le scan en a trouvé des indices.
 export function proposer(scan) {
-  const utile = ({ id }) => (id.startsWith('base-') ? scan.indices.base.length > 0 : id !== 'deploiement' || scan.indices.deploiement.length > 0);
+  const utile = ({ id }) => !id.startsWith('base-') || scan.indices.base.length > 0;
   return { ...VIDE(), familles: Object.fromEntries(FAMILLES.filter(utile).map((f) => [f.id, f.defaut])) };
 }
 
@@ -83,6 +83,9 @@ export const secretProtege = (gardeFous, chemin) => gardeFous.familles.secrets =
 
 // Secrets trouvés par le scan, ni protégés ni ignorés volontairement.
 export const secretsExposes = (config, scan) => scan.secrets.filter((s) => !config.secretsIgnores.includes(s) && !secretProtege(config.gardeFous, s));
+
+// Fichiers relevés par le scan qui contiennent souvent des mots de passe, sans règle ni choix de l'utilisateur.
+export const sensiblesExposes = ({ gardeFous, secretsIgnores }, scan) => scan.sensibles.filter(({ chemin }) => !secretsIgnores.includes(chemin) && !gardeFous.chemins.some((r) => correspond(r.motif, chemin)));
 
 const VERBES = { lire: 'lire', ecrire: 'modifier' };
 const exemple = (a) => a.texte ?? a.outil ?? `${VERBES[a.type]} ${a.chemin}`;

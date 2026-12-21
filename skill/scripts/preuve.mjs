@@ -132,7 +132,7 @@ export async function prouver(racine, r, scan, { erreurs, alertes, preuves }) {
 
   // Familles sans effet : une seule ligne chacune des deux sortes.
   const actives = FAMILLES.filter((f) => outils.some((ia) => niveauPour(politique, ia, f.id) !== 'autoriser'));
-  const sansIndice = (f) => !(f.id in politique.familles) && (f.id.startsWith('base-') ? !scan.indices.base.length : f.id === 'deploiement' && !scan.indices.deploiement.length);
+  const sansIndice = (f) => !(f.id in politique.familles) && f.id.startsWith('base-') && !scan.indices.base.length;
   const inactives = FAMILLES.filter((f) => !actives.includes(f));
   const rien = inactives.filter(sansIndice); const choix = inactives.filter((f) => !sansIndice(f));
   const liste = (fs_) => fs_.map((f) => `${f.titre} (${f.id})`).join(' ; ');

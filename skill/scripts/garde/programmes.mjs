@@ -1,4 +1,5 @@
 // Ce que fait un programme d'après ses arguments : pousser, toucher à une base, déployer. Aucun accès disque.
+import { effetsProprietes, familleBase, livreJava, objectifs, outilJava } from './java.mjs';
 
 // Index du premier argument qui n'est pas une option. prendValeur(option) : l'option consomme le mot suivant.
 export function finOptions(args, prendValeur) {
@@ -69,13 +70,13 @@ function classerSql(nom, args, appel, entreeFichier) {
 
 const BASE_DETRUITE = [
   /^dropdb\b/, /^mysqladmin .*\bdrop\b/, /^prisma (.* )?migrate reset\b/, /^typeorm (.* )?schema:drop\b/, /^sequelize (.* )?db:drop\b/, /^(\S+ )?(rails|rake) (.* )?db:(drop|reset|purge|migrate:reset|schema:load|structure:load)\b/,
-  /^(\S+ )?(\S*\/)?artisan (migrate:(fresh|reset|refresh)|db:wipe)\b/, /(\bmanage\.py|^django(-admin)?) (flush|reset_db)\b/, /^dotnet ef database drop\b/, /^mix ecto\.(drop|reset)\b/, /^wrangler (.* )?d1 delete\b/, /^flyway (.* )?clean\b/, /^liquibase (.* )?drop-?all\b/i, /^supabase (.* )?db reset\b/, /^(dbmate|migrate) (.* )?drop\b/,
+  /^(\S+ )?(\S*\/)?artisan (migrate:(fresh|reset|refresh)|db:wipe)\b/, /(\bmanage\.py|^django(-admin)?) (flush|reset_db)\b/, /^dotnet ef database drop\b/, /^mix ecto\.(drop|reset)\b/, /^wrangler (.* )?d1 delete\b/, /^supabase (.* )?db reset\b/, /^(dbmate|migrate) (.* )?drop\b/,
   /\bdoctrine:(database|schema):drop\b/, /^firebase (.* )?(firestore:delete|database:remove)\b/, /^redis-cli (.* )?flush(all|db)\b/i, /^aws (.* )?delete-(table|db-\S+)/, /^gcloud (.* )?(sql|firestore|spanner|bigtable) (.* )?delete\b/, /^az (sql|mysql|postgres|mariadb|cosmosdb)\b(.* )?delete\b/,
 ];
 const BASE_MODIFIEE = [
   /^prisma (.* )?(migrate (deploy|dev|resolve)|db (push|execute|seed))\b/, /^typeorm (.* )?(migration:(run|revert)|schema:sync)\b/, /^sequelize (.* )?db:(migrate(?!:status)|seed)/, /^knex (.* )?(migrate:(latest|up|down|rollback|unlock)|seed:run)\b/,
   /^drizzle-kit (push|migrate|drop)\b/, /^(\S+ )?(rails|rake) (.* )?db:(migrate(?!:status)|rollback|seed|setup|prepare)/, /^(\S+ )?(\S*\/)?artisan (migrate(?!:(status|install))|db:seed)/, /(\bmanage\.py|^django(-admin)?) (migrate|loaddata)\b/, /^(alembic|flask db) (.* )?(upgrade|downgrade|stamp)\b/, /^dotnet ef database update\b/, /^mix ecto\.(migrate|rollback|setup)\b/, /^wrangler (.* )?d1 migrations apply\b/,
-  /^flyway (.* )?(migrate|undo|repair|baseline)\b/, /^liquibase (.* )?(update|rollback)/, /^supabase (.* )?(db push|migration (up|repair))\b/, /^(dbmate|goose|migrate) (.* )?(up|down|migrate|rollback|redo|reset|goto|force)\b/, /\bdoctrine:(migrations:(migrate|execute)|schema:update)\b/,
+  /^supabase (.* )?(db push|migration (up|repair))\b/, /^(dbmate|goose|migrate) (.* )?(up|down|migrate|rollback|redo|reset|goto|force)\b/, /\bdoctrine:(migrations:(migrate|execute)|schema:update)\b/,
   /^(createdb|pg_restore|mongorestore|mysqlimport)\b/,
 ];
 const DEPLOIE = [
@@ -135,6 +136,7 @@ function deploie(nom, args, signature, positionnels) {
   const fichier = positionnels[positionnels[0] === 'run' ? 1 : 0] ?? '';
   if ((INTERPRETES.test(nom) || nom === 'source' || nom === '.') && FICHIER_DEPLOIEMENT.test(fichier.split(/[\\/]/).at(-1)) && !/\s/.test(fichier)) return true;
   if (/^(aws|gcloud|az)$/.test(nom)) return changeNuage(nom, args);
+  if (nom === 'semantic-release') return !args.some((a) => /^(-d|-v|--version|-h)$/.test(a));
   if (nom === 'ansible-playbook') return !args.some((a) => /^(-C|--check|--syntax-check|--list-\w+|--version)$/.test(a));
   if (/^(npm|pnpm|yarn|bun)$/.test(nom)) return positionnels[0] === 'publish' || (nom === 'yarn' && positionnels[1] === 'publish');
   if (signature.startsWith('docker ') && /^docker (compose |buildx |image )?(build|bake)\b/.test(signature) && args.some((a) => /^--push(=true)?$/.test(a))) return true;
@@ -153,26 +155,29 @@ function classerGit(args) {
 }
 
 // Rend les familles touchées, la plus grave d'abord : [[famille, ce qui est fait], …].
-export function classer(nom, args, appel, entreeFichier) {
+export function classer(nomRecu, args, appel, entreeFichier) {
+  const nom = outilJava(nomRecu);
   if (args.at(-1) === '--help' && !args.includes('--')) return [];
   if (nom === 'git') return classerGit(args);
   if (CLIENTS(nom)) { const r = classerSql(nom, args, appel, entreeFichier); return r ? [r] : []; }
   const docker = lireDocker(nom, args);
+  const demandes = objectifs(nom, args);
   const base = docker ? ['docker', ...(docker.compose ? ['compose'] : []), docker.sous, ...docker.reste] : [nom, ...args];
-  const positionnels = base.slice(1).filter((a) => !a.startsWith('-'));
+  const positionnels = demandes ?? base.slice(1).filter((a) => !a.startsWith('-'));
   const signature = [base[0], ...positionnels].join(' ');
   if (/^wrangler (.* )?d1 execute\b/.test(signature)) { const r = classerSql(nom, args, appel, entreeFichier); if (r) return [r]; }
-  const resultat = [];
+  const baseJava = familleBase(nom, args, demandes);
+  const resultat = /^(mvn|gradle|java|quarkus|export)$/.test(nom) ? effetsProprietes(args) : [];
   const options = (...tests) => args.some((a) => tests.some((t) => t(a)));
   const longue = (option) => (a) => a === option || a.startsWith(`${option}=`);
   if ((docker?.compose && docker.sous === 'down' && options(longue('--volumes'), court('v')))
     || (docker && !docker.compose && ((docker.sous === 'volume' && /^(rm|remove|prune)$/.test(docker.reste[0])) || (docker.sous === 'system' && docker.reste[0] === 'prune' && options(longue('--volumes')))))) {
     resultat.push(['base-suppression', 'suppression de volumes Docker, où sont souvent les bases']);
-  } else if (BASE_DETRUITE.some((r) => r.test(signature)) || (/^prisma (.* )?db push\b/.test(signature) && options(longue('--force-reset'), longue('--accept-data-loss')))
+  } else if (baseJava === 'base-suppression' || BASE_DETRUITE.some((r) => r.test(signature)) || (/^prisma (.* )?db push\b/.test(signature) && options(longue('--force-reset'), longue('--accept-data-loss')))
     || (nom === 'pg_restore' && options(longue('--clean'), court('c'))) || (nom === 'mongorestore' && options(longue('--drop')))) {
     resultat.push(['base-suppression', `commande ${nom} qui supprime ou recrée la base`]);
-  } else if (BASE_MODIFIEE.some((r) => r.test(signature))) resultat.push(['base-modification', `commande ${nom} qui modifie la base`]);
+  } else if (baseJava || BASE_MODIFIEE.some((r) => r.test(signature))) resultat.push(['base-modification', `commande ${nom} qui modifie la base`]);
   if (/^(gh|glab) ((pr|mr) merge|repo (delete|sync)|release (create|delete|upload))\b/.test(signature)) resultat.push(['push', `commande ${nom} qui modifie le dépôt distant`]);
-  if (deploie(nom, args, signature, positionnels)) resultat.push(['deploiement', `commande ${nom} qui déploie, publie ou modifie un service en ligne`]);
+  if (livreJava(nom, demandes) || deploie(nom, args, signature, positionnels)) resultat.push(['deploiement', `commande ${nom} qui déploie, publie ou modifie un service en ligne`]);
   return resultat;
 }

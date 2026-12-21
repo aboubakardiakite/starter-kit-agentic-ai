@@ -26,8 +26,9 @@ export async function verifierPlan(racine, r) {
   for (const x of secretsExposes(r.config, scan)) alertes.push(`Secret non protégé : ${x}`);
   for (const d of scan.illisibles) alertes.push(`Dossier illisible, non analysé : ${d}`);
   for (const f of scan.fichiersIA) if (f.ko > KO_MAX) alertes.push(`${f.chemin} pèse ${f.ko} Ko et peut être chargé à chaque session : à alléger`);
+  // Une commande validée avant que le scan ne retire celles des modules couverts par leur parent reste bonne.
   for (const [nom, v] of Object.entries(r.config.commandes)) {
-    if (v.statut === 'valide' && v.source !== 'utilisateur' && !vus[nom]) {
+    if (v.statut === 'valide' && v.source !== 'utilisateur' && !vus[nom] && !scan.couvertes.includes(nom)) {
       erreurs.push(`commande ${nom} introuvable dans ${v.source}`);
       for (const a of r.agents.liste) if (a.commandes?.includes(nom)) erreurs.push(`Agent ${a.nom} : commande \`${nom}\` introuvable dans ${v.source}`);
     }

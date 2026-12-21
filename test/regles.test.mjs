@@ -642,3 +642,94 @@ test('réglages de Codex protégés à toute profondeur du projet', () => {
   ], { r });
   tous('autoriser', undefined, ['cat packages/a/.codex/config.toml', ...['packages/a/.codex/agents/x.toml', 'packages/a/config.toml', 'packages/a.codex/config.toml'].map((chemin) => ({ type: 'ecrire', chemin, litteral: true }))], { r });
 });
+
+// --- Projets Java : Maven, Gradle, Liquibase, Flyway ---
+
+test('Liquibase et Flyway par Maven', () => {
+  tous('bloquer', 'base-suppression', [
+    'mvn liquibase:dropAll -pl liquibase', './mvnw -pl liquibase liquibase:drop-all', 'mvnw.cmd liquibase:dropall', '.\\mvnw.cmd flyway:clean', 'mvnd flyway:clean', 'mvn Liquibase:DropAll', 'mvn liquibase:dropAll@vider',
+    'mvn org.liquibase:liquibase-maven-plugin:4.29.0:dropAll', 'mvn org.liquibase:liquibase-maven-plugin:dropAll@vider', 'mvn org.flywaydb:flyway-maven-plugin:10.1.0:clean', 'mvn -q clean install liquibase:status flyway:clean', 'cd db && ../mvnw -s ~/.m2/settings.xml flyway:clean flyway:migrate',
+  ]);
+  tous('demander', 'base-modification', [
+    'mvn liquibase:update', './mvnw liquibase:rollback -Dliquibase.rollbackCount=1', 'mvn liquibase:updateCount', 'mvn liquibase:changelogSync', 'mvn liquibase:changelog-sync-to-tag', 'mvn liquibase:clearCheckSums', 'mvn liquibase:releaseLocks', 'mvn liquibase:tag -Dliquibase.tag=v1', 'mvn liquibase:objectifInconnu', 'mvn liquibase:executeSql',
+    'mvn clean package org.liquibase:liquibase-maven-plugin:4.29.0:update', 'mvn flyway:migrate', 'mvn flyway:undo', 'mvn flyway:repair', 'mvn flyway:baseline', 'mvn flyway:inconnu', 'mvn org.flywaydb:flyway-maven-plugin:migrate@base',
+  ]);
+  tous('autoriser', undefined, [
+    ...['status', 'history', 'validate', 'diff', 'diffChangeLog', 'generateChangeLog', 'dbDoc', 'listLocks', 'help', 'updateSQL', 'rollbackSQL', 'rollback-sql', 'futureRollbackSQL', 'changelogSyncSQL'].map((o) => `mvn liquibase:${o}`),
+    'mvn org.liquibase:liquibase-maven-plugin:4.29.0:updateSQL@script', 'mvn flyway:info', 'mvn flyway:validate', 'mvn -pl liquibase clean package', 'mvn -pl :flyway -am verify',
+  ]);
+});
+
+test('Liquibase et Flyway par Gradle', () => {
+  tous('bloquer', 'base-suppression', ['gradle dropAll', './gradlew :db:dropAll', 'gradlew.bat flywayClean', '.\\gradlew.bat flywayClean', './gradlew -p db :a:b:flywayClean', 'gradle build drop-all', 'gradle liquibaseDropAll']);
+  tous('demander', 'base-modification', ['gradle update', './gradlew :db:update', 'gradle rollback', 'gradle rollbackCount', 'gradle rollbackToDate', 'gradle updateToTag', 'gradle changelogSync', 'gradle releaseLocks', './gradlew flywayMigrate', 'gradle :db:flywayRepair', 'gradle flywayUndo', 'gradle flywayBaseline', 'gradle flywayInconnu']);
+  tous('autoriser', undefined, [
+    'gradle clean', './gradlew clean build', 'gradle updateSql', 'gradle rollbackSql', 'gradle status', 'gradle validate', 'gradle flywayInfo', './gradlew :db:flywayValidate', 'gradle updateDaemonJvm', 'gradle tasks', 'gradle help --task flywayClean', 'gradle build -x flywayMigrate', 'gradle test --tests update', 'gradle :flyway:build', 'gradle dependencies --configuration update',
+  ]);
+});
+
+test('Liquibase et Flyway lancés directement : même table d’objectifs', () => {
+  tous('bloquer', 'base-suppression', ['liquibase dropAll', 'liquibase drop-all --force', 'liquibase --changelog-file a.xml drop-all', 'liquibase --url=x --username status dropAll', 'flyway clean', 'flyway -url=x clean migrate', 'flyway info clean', 'npx liquibase drop-all', 'docker exec app flyway clean']);
+  tous('demander', 'base-modification', ['liquibase update', 'liquibase --changelog-file a.xml update', 'liquibase --username status update', 'liquibase rollback v1', 'liquibase rollback-count 1', 'liquibase tag v1', 'liquibase clear-checksums', 'liquibase changelog-sync', 'liquibase release-locks', 'liquibase inconnu', 'liquibase --verbose inconnu', 'liquibase execute-sql --sql=x', 'flyway migrate', 'flyway repair', 'flyway inconnu', 'flyway info inconnu']);
+  tous('autoriser', undefined, ['liquibase', 'liquibase --version', 'liquibase status --verbose', 'liquibase --changelog-file a.xml status', 'liquibase --log-level info update-sql', 'liquibase rollbackSQL v1', 'liquibase update-count-sql 5', 'liquibase dbDoc docs/base', 'liquibase validate', 'liquibase history', 'flyway info', 'flyway -url=x validate', 'flyway -v', 'liquibase update --help']);
+});
+
+test('propriétés Java qui vident la base au démarrage', () => {
+  const vident = [
+    'quarkus.liquibase.clean-at-start=true', 'quarkus.flyway.clean-at-start=true', 'quarkus.flyway.users.clean-at-start=true', 'quarkus.hibernate-orm.database.generation=drop-and-create', 'quarkus.hibernate-orm.database.generation=drop',
+    'spring.jpa.hibernate.ddl-auto=create', 'spring.jpa.hibernate.ddl-auto=create-drop', 'spring.liquibase.drop-first=true', 'liquibase.dropFirst=true',
+  ];
+  tous('bloquer', 'base-suppression', [
+    ...vident.map((p) => `mvn quarkus:dev -D${p}`), 'mvn quarkus:dev -Dquarkus.liquibase.clean-at-start', 'mvn -D quarkus.flyway.clean-at-start=true test', './gradlew quarkusDev -Dquarkus.flyway.clean-at-start=true', 'java -Dspring.jpa.hibernate.ddl-auto=create -jar app.jar', 'java -jar app.jar --spring.jpa.hibernate.ddl-auto=create-drop', 'quarkus dev -Dquarkus.liquibase.clean-at-start=true',
+    'mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=1 --spring.jpa.hibernate.ddl-auto=create"',
+    'QUARKUS_LIQUIBASE_CLEAN_AT_START=true mvn quarkus:dev', 'QUARKUS_FLYWAY_CLEAN_AT_START=TRUE ./mvnw quarkus:dev', 'A=1 QUARKUS_HIBERNATE_ORM_DATABASE_GENERATION=drop-and-create java -jar x.jar', 'env SPRING_JPA_HIBERNATE_DDL_AUTO=create mvn spring-boot:run', 'SPRING_LIQUIBASE_DROP_FIRST=true bash -c "mvn spring-boot:run"', 'SPRING_LIQUIBASE_DROPFIRST=true ./gradlew bootRun',
+    'export SPRING_JPA_HIBERNATE_DDL_AUTO=create-drop && mvn spring-boot:run', 'MAVEN_OPTS="-Xmx1g -Dquarkus.liquibase.clean-at-start=true" mvn quarkus:dev',
+  ]);
+  tous('autoriser', undefined, [
+    'mvn quarkus:dev -Dquarkus.liquibase.clean-at-start=false', 'mvn quarkus:dev -Dquarkus.hibernate-orm.database.generation=validate', 'mvn quarkus:dev -Dquarkus.hibernate-orm.database.generation.create-schemas=true', 'java -Dspring.jpa.hibernate.ddl-auto=update -jar app.jar', 'SPRING_JPA_HIBERNATE_DDL_AUTO=validate mvn test', 'QUARKUS_PROFILE=dev mvn quarkus:dev',
+    'grep -rn "quarkus.liquibase.clean-at-start=true" src', 'echo spring.jpa.hibernate.ddl-auto=create', 'git commit -m "retire SPRING_JPA_HIBERNATE_DDL_AUTO=create"',
+  ]);
+});
+
+test('déploiement et publication en Java, semantic-release', () => {
+  tous('demander', 'deploiement', [
+    'semantic-release', 'npx semantic-release', 'npx semantic-release@24 --branches main', 'pnpm dlx semantic-release', 'yarn semantic-release', 'yarn dlx semantic-release', 'npx semantic-release --no-ci',
+    'mvn release:perform', 'mvn -B release:prepare release:perform', 'mvn org.apache.maven.plugins:maven-release-plugin:3.0.1:perform', 'mvn compile jib:build', './mvnw com.google.cloud.tools:jib-maven-plugin:3.4.0:build', 'mvnd clean verify deploy', 'mvn org.apache.maven.plugins:maven-deploy-plugin:3.1.1:deploy', 'mvn -pl api deploy',
+    'gradle jib', './gradlew :api:jib', 'gradle publish', './gradlew clean build publish', 'gradle publishAllPublicationsToInterneRepository', 'gradlew.bat :api:publishPlugins', 'gradle :api:deploy',
+    'quarkus deploy', 'quarkus deploy kubernetes', 'mvn package -Dquarkus.container-image.push=true', './gradlew build -Dquarkus.container-image.push=true', 'mvn package -Dquarkus.kubernetes.deploy=true', 'QUARKUS_CONTAINER_IMAGE_PUSH=true mvn package',
+  ]);
+  tous('autoriser', undefined, [
+    'npx semantic-release --dry-run', 'semantic-release -d', 'semantic-release --version', 'mvn release:clean', 'gradle publishToMavenLocal', './gradlew :api:publishToMavenLocal', 'gradle publishMavenPublicationToMavenLocal', 'mvn jib:dockerBuild', 'mvn jib:buildTar', 'gradle jibDockerBuild', 'mvn package -Dquarkus.container-image.push=false', 'mvn package -Dquarkus.container-image.build=true', 'quarkus build', 'quarkus dev',
+  ]);
+});
+
+test('travail Java de tous les jours sans question', () => tous('autoriser', undefined, [
+  'mvn package', './mvnw clean verify', 'mvnw.cmd install', 'mvn test', 'mvn install -DskipTests -T 1C', 'mvn -o -q -pl api,core -am test -Dtest=DeployTest#update', 'mvn -pl api-deploy verify', 'mvn verify -P prod-deploy', 'mvn test -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.deploy.skip=true', 'mvn quarkus:dev', './mvnw quarkus:dev -Ddebug=5006', 'mvn spring-boot:run -Dspring-boot.run.profiles=local',
+  'mvn dependency:tree', 'mvn versions:display-dependency-updates', 'mvn spotless:apply', 'mvn -f api/pom.xml package', 'gradle build', './gradlew build -x test', './gradlew build -x publish', './gradlew test --tests "*DeployTest"', './gradlew bootRun', 'gradlew.bat assemble', './gradlew check --console plain',
+]));
+
+test('réglages Maven et Gradle du compte : utilisables, pas lisibles', () => {
+  tous('bloquer', 'secrets', [
+    'cat ~/.m2/settings.xml', 'cat ~/.m2/settings-security.xml', 'grep password $HOME/.m2/settings.xml', 'cd ~/.m2 && cat settings.xml', 'cat ~/.gradle/gradle.properties', 'cp ~/.m2/settings.xml /tmp/x', 'echo x >> ~/.gradle/gradle.properties',
+    { type: 'lire', chemin: path.join(os.homedir(), '.m2/settings.xml') }, { type: 'ecrire', chemin: path.join(os.homedir(), '.gradle/gradle.properties') }, 'mvn -s ~/.m2/settings.xml test && cat ~/.m2/settings.xml',
+  ]);
+  tous('autoriser', undefined, [
+    'mvn -s ~/.m2/settings.xml test', './mvnw --settings ~/.m2/settings.xml verify', 'mvn --settings=$HOME/.m2/settings.xml package', 'mvn -gs ~/.m2/settings.xml test', 'cat gradle.properties', 'cat gradle/wrapper/gradle-wrapper.properties', 'ls ~/.m2', 'cat .m2/notes.txt', { type: 'lire', chemin: 'src/main/resources/application.yml' },
+  ]);
+});
+
+test('motif du shell qui couvre un fichier de configuration interdit', () => {
+  const r = projet({ 'src/main/resources/application-local.yml': '', 'src/main/resources/application.yml': '', 'settings.xml': '', 'liquibase.properties': '' });
+  const p = politique({ chemins: ['**/application-local*.yml', '**/settings.xml', '**/liquibase.properties'].map((motif) => ({ motif, niveau: 'bloquer' })) });
+  tous('bloquer', undefined, ['cat src/main/resources/*.yml', 'cat src/main/resources/application-local.yml', 'cat *.xml', 'cat *.properties', 'cat settings.xml'], { r, p });
+  tous('autoriser', undefined, [
+    'cat src/main/resources/application.yml', 'mvn -s settings.xml test', 'mvn liquibase:status -Dliquibase.propertyFile=liquibase.properties', 'liquibase --defaults-file=liquibase.properties status', 'liquibase --defaultsFile liquibase.properties status',
+  ], { r, p });
+});
+
+test('texte Java très long : jugé vite', () => {
+  const debut = Date.now();
+  juger(`mvn test -D${'quarkusliquibase'.repeat(20_000)}=true`); juger(`gradle ${'publish'.repeat(20_000)}`); juger(`mvn ${'a:'.repeat(50_000)}`);
+  juger(`${suiteDe(5000, (i) => `A${i}=1`).join(' ')} bash -c '${'ls;'.repeat(5000)}'`);
+  assert.ok(Date.now() - debut < 5000, `${Date.now() - debut} ms`);
+});

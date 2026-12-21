@@ -245,3 +245,13 @@ test('incomplet : seulement quand le budget de travail est dépassé', () => {
   assert.deepEqual([r.douteux, r.incomplet], [true, true]);
   for (const t of ['ls', 'eval "$X"', 'rm "non fermé']) assert.equal(decouper(t).incomplet, false, t);
 });
+
+test('affectations placées avant une commande, pour les règles sur les variables d’environnement', () => {
+  const affectations = (t) => decouper(t).horsAppels.affectations;
+  for (const [t, attendu] of [
+    ['A=1 B="x y" mvn test', ['A=1', 'B=x y']], ['env -i A=1 ./mvnw test', ['A=1']], ['sudo A=1 mvn test', ['A=1']], ['A=1 bash -c "B=2 mvn test"', ['A=1', 'B=2']], ['ls; A=1 mvn test', ['A=1']],
+    ['A=1', []], ['mvn test -DA=1', []], ['echo A=1', []], ["cat <<'F'\nA=1 mvn test\nF", []],
+  ]) assert.deepEqual(affectations(t), attendu, t);
+  assert.deepEqual(mots('A=1 ./mvnw -pl db liquibase:dropAll'), [['mvnw', '-pl', 'db', 'liquibase:dropAll']]);
+  assert.deepEqual(mots('mvnw.cmd flyway:clean && gradlew.bat :db:flywayClean'), [['mvnw.cmd', 'flyway:clean'], ['gradlew.bat', ':db:flywayClean']]);
+});

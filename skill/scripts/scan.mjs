@@ -1,4 +1,4 @@
-// Analyse un projet sans rien exécuter ni modifier. Les fichiers .env sont repérés par leur nom, jamais lus.
+// Analyse un projet sans rien exécuter ni modifier. Les fichiers de secrets ou qui contiennent souvent des mots de passe sont repérés par leur nom, jamais lus.
 import fs from 'node:fs';
 import path from 'node:path';
 import { interne } from './fichiers.mjs';
@@ -9,6 +9,7 @@ const DOSSIERS_MAX = 20_000;
 // Dossiers natifs générés par Flutter et React Native : leurs commandes ne sont pas celles du projet.
 const NATIFS = new Set(['android', 'ios', 'macos', 'windows', 'linux', 'web']);
 const GRADLE = ['build.gradle.kts', 'build.gradle'];
+const REGLAGES_GRADLE = ['settings.gradle.kts', 'settings.gradle'];
 
 const lire = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
 const scripts = (pkg) => { try { return JSON.parse(pkg)?.scripts ?? {}; } catch { return {}; } };
@@ -19,15 +20,57 @@ const present = (abs) => { try { return Boolean(fs.lstatSync(abs, { throwIfNoEnt
 
 const SECRET = /^\.env(\..+)?$/;
 const MODELE = /(example|sample|template|dist)$/;
+// Fichiers Java qui contiennent souvent des mots de passe, et le motif qui les couvre dans la politique.
+const SENSIBLE = /^(?:(application-(?:local|dev)).*\.(yml|yaml|properties)|settings\.xml|liquibase\.properties|flyway\.(?:conf|toml))$/;
+function motifSensible(nom) {
+  const m = SENSIBLE.exec(nom);
+  return m && `**/${m[1] ? `${m[1]}*.${m[2]}` : nom}`;
+}
 const INDICES_BASE = [/(^|\/)prisma\/schema\.prisma$/, /\.sql$/, /(^|\/)(docker-)?compose[^/]*\.ya?ml$/];
 const INDICES_DEPLOIEMENT = [/(^|\/)(firebase\.json|vercel\.json|netlify\.toml|fly\.toml)$/, /\.tf$/];
+
+// --- Modules déjà construits par leur parent ---
+
+// Texte sans ce qui est entre debut et fin. Un commentaire jamais fermé court jusqu'au bout.
+const sansBlocs = (texte, debut, fin) => texte.split(debut).map((t, i) => { const j = t.indexOf(fin); return i === 0 ? t : j < 0 ? '' : t.slice(j + fin.length); }).join(' ');
+const depuis = (rel, chemin) => { const c = path.posix.join(rel, chemin).replace(/\/$/, ''); return c === '.' ? '' : c; };
+
+const modulesMaven = (texte, rel) => [...sansBlocs(texte, '<!--', '-->').matchAll(/<module>([^<]*)<\/module>/g)].map((m) => depuis(rel, m[1].trim().replace(/\\/g, '/').replace(/(^|\/)pom\.xml$/, '')));
+
+// Sous-projets cités par un settings.gradle, ou null si la liste est calculée ou déplacée : elle ne peut pas être lue sans l'exécuter.
+function sousProjetsGradle(texte, rel) {
+  const t = sansBlocs(texte, '/*', '*/').split('\n').map((l) => l.split('//', 1)[0]).join('\n');
+  if (/\bprojectDir\b/.test(t)) return null;
+  const chemins = [];
+  for (const [, voisin, noms] of t.matchAll(/\binclude(Flat)?\b[ \t]*\(?\s*((?:["'][^"'\n]*["'][\s,]*)*)/g)) {
+    if (!noms || noms.includes('$')) return null;
+    for (const [, nom] of noms.matchAll(/["']([^"'\n]*)["']/g)) {
+      if (voisin) { chemins.push(depuis(rel, `../${nom}`)); continue; }
+      const segments = nom.split(':').filter(Boolean).slice(0, PROFONDEUR); // « a:b » crée aussi le projet a ; plus bas, rien n'est cherché
+      segments.forEach((_, i) => chemins.push(depuis(rel, segments.slice(0, i + 1).join('/'))));
+    }
+  }
+  return chemins;
+}
+
+// Dossiers dont le build Maven ou Gradle est lancé par un parent. parentGradle : null, ou { chemins } avec chemins null si la liste est inconnue.
+function dossiersCouverts(racine, dossiers) {
+  const couverts = { maven: new Set(), gradle: new Set() };
+  for (const { rel, fichiers, parentGradle, declares } of dossiers) {
+    if (fichiers.includes('pom.xml')) for (const m of modulesMaven(lire(path.join(racine, rel, 'pom.xml')), rel)) if (m !== rel) couverts.maven.add(m);
+    for (const p of declares ?? []) couverts.gradle.add(p);
+    const autonome = REGLAGES_GRADLE.some((f) => fichiers.includes(f));
+    if (parentGradle && (path.posix.basename(rel) === 'buildSrc' || (!parentGradle.chemins && !autonome))) couverts.gradle.add(rel);
+  }
+  return couverts;
+}
 
 // Un seul parcours : modules (profondeur limitée), secrets et indices (dossiers entiers, hors liens symboliques).
 // codex : sous-dossiers qui ont leur propre .codex/config.toml. illisibles : ce que le parcours n'a pas pu voir.
 export function parcourir(racine, max = DOSSIERS_MAX) {
-  const dossiers = []; const secrets = []; const illisibles = []; const codex = []; let vus = 0;
+  const dossiers = []; const secrets = []; const sensibles = []; const illisibles = []; const codex = []; let vus = 0;
   const indices = { base: [], deploiement: [] };
-  const visiter = (rel, niveau, module, gradleParent, dansIndice) => {
+  const visiter = (rel, niveau, module, parentGradle, dansIndice) => {
     vus += 1;
     if (vus > max) { if (vus === max + 1) illisibles.push(`au-delà de ${max} dossiers`); return; }
     let entrees;
@@ -35,28 +78,31 @@ export function parcourir(racine, max = DOSSIERS_MAX) {
     const fichiers = entrees.filter((e) => e.isFile()).map((e) => e.name);
     const chemin = (nom) => path.posix.join(rel, nom);
     for (const e of entrees) if (SECRET.test(e.name) && !MODELE.test(e.name) && estFichier(path.join(racine, rel, e.name), e)) secrets.push(chemin(e.name));
+    for (const e of entrees) { const motif = motifSensible(e.name); if (motif && estFichier(path.join(racine, rel, e.name), e)) sensibles.push({ chemin: chemin(e.name), motif }); }
     for (const f of fichiers) {
       if (dansIndice) continue;
       if (INDICES_BASE.some((r) => r.test(chemin(f)))) indices.base.push(chemin(f));
       if (INDICES_DEPLOIEMENT.some((r) => r.test(chemin(f)))) indices.deploiement.push(chemin(f));
     }
-    if (module) dossiers.push({ rel, fichiers, gradleParent });
+    const reglages = REGLAGES_GRADLE.find((f) => fichiers.includes(f));
+    const declares = reglages ? sousProjetsGradle(lire(path.join(racine, rel, reglages)), rel) : undefined;
+    if (module) dossiers.push({ rel, fichiers, parentGradle, declares });
     const pkg = fichiers.includes('package.json') && (module || niveau <= PROFONDEUR) ? lire(path.join(racine, rel, 'package.json')) : '';
     if (scripts(pkg).deploy) indices.deploiement.push(chemin('package.json'));
     const mobile = fichiers.includes('pubspec.yaml') || /"react-native"/.test(pkg);
-    const gradle = gradleParent || GRADLE.some((f) => fichiers.includes(f));
+    const gradle = reglages ? { chemins: declares } : parentGradle ?? (GRADLE.some((f) => fichiers.includes(f)) ? { chemins: null } : null);
     for (const e of entrees) {
       if (!e.isDirectory()) continue;
       const enfant = chemin(e.name);
       if (e.name !== '.codex' && present(path.join(racine, enfant, '.codex/config.toml'))) codex.push(enfant);
-      if (IGNORES.has(e.name) || e.name.startsWith('.')) continue;
+      if (IGNORES.has(e.name) || (e.name.startsWith('.') && e.name !== '.mvn')) continue;
       const indice = !dansIndice && (e.name === 'migrations' || e.name === 'k8s');
       if (indice) indices[e.name === 'k8s' ? 'deploiement' : 'base'].push(`${enfant}/`);
       visiter(enfant, niveau + 1, module && niveau < PROFONDEUR && !(mobile && NATIFS.has(e.name)), gradle, dansIndice || indice);
     }
   };
-  visiter('', 0, true, false, false);
-  return { dossiers, secrets, illisibles, indices, codex };
+  visiter('', 0, true, null, false);
+  return { dossiers, secrets, sensibles, illisibles, indices, codex };
 }
 
 const FRAMEWORKS_NODE = { next: 'Next.js', nuxt: 'Nuxt', '@angular/core': 'Angular', react: 'React', vue: 'Vue', svelte: 'Svelte', '@nestjs/core': 'NestJS', express: 'Express', fastify: 'Fastify', 'react-native': 'React Native', 'firebase-functions': 'Firebase Functions', prisma: 'Prisma', typeorm: 'TypeORM' };
@@ -72,10 +118,10 @@ function gestionnaireNode(abs, racine, pkg) {
   return 'npm';
 }
 
-function analyserDossier(racine, { rel, fichiers, gradleParent }) {
+function analyserDossier(racine, { rel, fichiers }, couverts) {
   const abs = path.join(racine, rel);
   const a = (f) => fichiers.includes(f);
-  const m = { dossier: rel || '.', langages: [], frameworks: [], commandes: {} };
+  const m = { dossier: rel || '.', langages: [], frameworks: [], commandes: {}, couvertes: [] };
   const cmd = (nom, commande, source) => { m.commandes[nom] ??= { commande, source: path.posix.join(rel, source) }; };
 
   if (a('package.json')) {
@@ -101,16 +147,17 @@ function analyserDossier(racine, { rel, fichiers, gradleParent }) {
     cmd('lint', `${o} analyze`, 'pubspec.yaml');
     cmd('format', 'dart format .', 'pubspec.yaml');
   }
-  const gradle = !gradleParent && GRADLE.find(a);
-  if (a('pom.xml') || gradle) {
-    const source = a('pom.xml') ? 'pom.xml' : gradle;
+  const maven = a('pom.xml'); const gradle = [...GRADLE, ...REGLAGES_GRADLE].find(a);
+  const couvert = maven ? couverts.maven.has(rel) : Boolean(gradle) && couverts.gradle.has(rel);
+  if (couvert) m.couvertes.push('build', 'test');
+  if (maven || (gradle && !couvert)) {
+    const source = maven ? 'pom.xml' : gradle;
     const texte = lire(path.join(abs, source));
     m.langages.push(/kotlin/i.test(texte) ? 'Kotlin' : 'Java');
     if (/org\.springframework\.boot/.test(texte)) m.frameworks.push('Spring Boot');
     if (/quarkus/i.test(texte)) m.frameworks.push('Quarkus');
-    const o = source === 'pom.xml' ? (a('mvnw') ? './mvnw' : 'mvn') : (a('gradlew') ? './gradlew' : 'gradle');
-    cmd('build', source === 'pom.xml' ? `${o} package` : `${o} build`, source);
-    cmd('test', `${o} test`, source);
+    const o = maven ? (a('mvnw') ? './mvnw' : 'mvn') : (a('gradlew') ? './gradlew' : 'gradle');
+    if (!couvert) { cmd('build', maven ? `${o} package` : `${o} build`, source); cmd('test', `${o} test`, source); }
   }
   const py = ['pyproject.toml', 'requirements.txt', 'setup.py'].find(a);
   if (py) {
@@ -130,16 +177,18 @@ function analyserDossier(racine, { rel, fichiers, gradleParent }) {
   }
   const cs = fichiers.find((f) => f.endsWith('.sln') || f.endsWith('.csproj'));
   if (cs) { m.langages.push('C#'); cmd('build', 'dotnet build', cs); cmd('test', 'dotnet test', cs); }
-  return m.langages.length ? m : null;
+  return m;
 }
 
 export function scanner(racine) {
-  const { dossiers, secrets, illisibles, indices } = parcourir(racine);
-  const modules = dossiers.map((d) => analyserDossier(racine, d)).filter(Boolean);
+  const { dossiers, secrets, sensibles, illisibles, indices } = parcourir(racine);
+  const couverts = dossiersCouverts(racine, dossiers);
+  const analyses = dossiers.map((d) => analyserDossier(racine, d, couverts)); const modules = analyses.filter((m) => m.langages.length);
+  const nomComplet = (m, nom) => (m.dossier === '.' ? nom : `${m.dossier}:${nom}`);
   const commandes = {};
   for (const m of modules) {
     for (const [nom, c] of Object.entries(m.commandes)) {
-      commandes[m.dossier === '.' ? nom : `${m.dossier}:${nom}`] = { ...c, dossier: m.dossier };
+      commandes[nomComplet(m, nom)] = { ...c, dossier: m.dossier };
     }
   }
   const wf = path.join(racine, '.github/workflows');
@@ -147,11 +196,13 @@ export function scanner(racine) {
     projet: path.basename(path.resolve(racine)),
     modules: modules.map(({ dossier, langages, frameworks, erreur }) => ({ dossier, langages, frameworks, ...(erreur && { erreur }) })),
     commandes,
+    couvertes: analyses.flatMap((m) => m.couvertes.map((nom) => nomComplet(m, nom))), // pas proposées : celles du projet parent suffisent
     ci: [
       ...(interne(racine, '.github/workflows') && fs.statSync(wf, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(wf).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`) : []),
       ...['.gitlab-ci.yml', 'Jenkinsfile', 'azure-pipelines.yml'].filter((f) => existe(racine, f)),
     ],
     secrets,
+    sensibles,
     illisibles,
     indices,
     fichiersIA: ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.claude/agents', '.github/agents', '.codex/agents', '.cursor/rules'].filter((f) => existe(racine, f)).map((f) => {

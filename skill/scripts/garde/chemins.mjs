@@ -14,7 +14,7 @@ const REGENERABLES = new Set(['node_modules', 'dist', 'build', 'out', 'target', 
 
 const NOM_SECRET = /^(\.env.*|.+\.(pem|key)|id_(rsa|dsa|ecdsa|ed25519)|serviceAccount.*\.json)$/i;
 const NOM_MODELE = /^\.env.*(example|sample|template|dist)$/i;
-const CHEMIN_SECRET = /(^|\/)(\.aws\/credentials|\.config\/gcloud(\/.*)?|AppData\/Roaming\/gcloud(\/.*)?|proc\/[^/]+\/environ)$/i;
+const CHEMIN_SECRET = /(^|\/)(\.aws\/credentials|\.config\/gcloud(\/.*)?|AppData\/Roaming\/gcloud(\/.*)?|proc\/[^/]+\/environ|\.m2\/settings(-security)?\.xml|\.gradle\/gradle\.properties)$/i;
 
 const barres = (c) => { const b = c.replace(/\\/g, '/'); let fin = b.length; while (fin > 1 && b[fin - 1] === '/') fin -= 1; return b.slice(0, fin); };
 
@@ -205,7 +205,7 @@ export function filtreSecret(filtre) {
 export function developper(motif, budget, depart = null) {
   const dernier = motif.split(/[\\/]/).at(-1);
   const extension = /^[^.].*\.(\w+)$/.exec(dernier)?.[1];
-  if (extension && !/^(pem|key|json)$/i.test(extension)) return []; // src/*.ts : aucun secret possible
+  if (extension && !/^(pem|key|json|xml|properties|ya?ml|conf|toml)$/i.test(extension)) return []; // src/*.ts : aucun secret possible
   const { root } = depart === null ? path.parse(motif) : { root: '' };
   let trouves = [depart ?? root];
   for (const segment of motif.slice(root.length).split(/[\\/]/).filter(Boolean)) {

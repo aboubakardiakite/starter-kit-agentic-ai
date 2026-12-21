@@ -542,6 +542,7 @@ class Interprete {
         while (k < n.mots.length && AFFECTATION.exec(n.mots[k].texte)?.[0].length <= n.mots[k].nu) k += 1;
         const mots = n.mots.slice(k);
         for (const { texte, variable } of n.mots.slice(0, k)) {
+          if (mots.length) this.etat.affectations.push(texte);
           if (variable || mots.length) this.etat.autres.push(texte);
           else { const [debut, nom] = AFFECTATION.exec(texte); this.etat.valeurs.push({ nom, texte: texte.slice(debut.length) }); }
         }
@@ -629,6 +630,7 @@ class Interprete {
       if (!Object.hasOwn(PREFIXES, nom)) break;
       const suite = this.apresPrefixe(mots, i, nom);
       if (suite?.i > i + 1) this.etat.autres.push(joindre(mots.slice(i + 1, suite.i)).texte);
+      if (suite && PREFIXES[nom].affectations) for (let k = i + 1; k < suite.i; k += 1) if (AFFECTATION.test(mots[k]?.texte)) this.etat.affectations.push(mots[k].texte);
       if (nom === 'xargs' && entree) entree = { ...entree, xargs: true };
       const scinde = suite?.lues.get('S') ?? suite?.lues.get('split-string');
       if (nom === 'env' && scinde) { this.relireDouteux([scinde, ...mots.slice(suite.i)], entree, niveau); return INCONNU; }
@@ -766,10 +768,11 @@ class Interprete {
  * @returns {{ appels: { mots: string[], entree: string, entreeInconnue: boolean, redirections: string[] }[], douteux: boolean, incomplet: boolean }}
  * incomplet : une limite est dépassée, des appels peuvent manquer.
  * Non énumérables : `vers` sur chaque appel (voir en tête de fichier), et `horsAppels` sur le résultat, ce qui n'est dans les mots d'aucun appel :
- * { ouvert: découpage incertain, autres: textes (heredocs, listes de for, options de préfixe…), valeurs: affectations simples [{ nom, texte }] }
+ * { ouvert: découpage incertain, autres: textes (heredocs, listes de for, options de préfixe…), valeurs: affectations simples [{ nom, texte }],
+ *   affectations: « A=1 » placés devant une commande, aussi présents dans autres }
  */
 export function decouper(texte) {
-  const etat = { appels: [], douteux: false, incomplet: false, depasse: false, ouvert: false, autres: [], valeurs: [], affectees: new Set(), arithmetiques: 0, travail: 0 };
+  const etat = { appels: [], douteux: false, incomplet: false, depasse: false, ouvert: false, autres: [], valeurs: [], affectations: [], affectees: new Set(), arithmetiques: 0, travail: 0 };
   try {
     new Interprete(etat).relire(String(texte ?? ''), null, 0);
   } catch {
@@ -780,6 +783,6 @@ export function decouper(texte) {
     if (etat.ouvert) a.vers = [INCONNUE];
     for (const v of a.vers) if (v.lecteurs?.length === 0) v.genre = 'inconnue';
   }
-  const { appels, douteux, ouvert, autres, valeurs } = etat; const incomplet = etat.incomplet || etat.depasse;
-  return Object.defineProperty({ appels, douteux, incomplet }, 'horsAppels', { value: { ouvert, autres, valeurs } });
+  const { appels, douteux, ouvert, autres, valeurs, affectations } = etat; const incomplet = etat.incomplet || etat.depasse;
+  return Object.defineProperty({ appels, douteux, incomplet }, 'horsAppels', { value: { ouvert, autres, valeurs, affectations } });
 }
