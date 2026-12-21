@@ -1,6 +1,7 @@
 // Politique de garde-fous : proposition, migration, contrôle et résumé de la configuration. Aucun accès disque.
 import { correspond } from './garde/motifs.mjs';
 import { FAMILLES } from './garde/regles.mjs';
+import { decouper } from './garde/commandes.mjs';
 import { Erreur } from './erreur.mjs';
 
 export { correspond };
@@ -25,6 +26,14 @@ export function migrer(config) {
 // Un motif est comparé à un chemin relatif à la racine, écrit avec des « / » : les autres formes ne correspondraient à rien.
 const motifPossible = (motif) => motif === motif.trim() && !/^(!|~(\/|$)|[a-z]:)|\\/i.test(motif) && motif.replace(/^\.\//, '').replace(/\/$/, '').split('/').every((s) => !['', '.', '..'].includes(s));
 
+// Une règle de commande est comparée à chaque programme lancé, sans guillemets, sudo, variable ni redirection.
+// Rend les formes à écrire à la place d'un motif qui ne correspondrait donc jamais, ou null s'il convient.
+function formesPossibles(motif) {
+  const texte = motif.trim().toLowerCase();
+  const formes = decouper(motif.trim()).appels.flatMap(({ mots, programme }) => [mots, [programme, ...mots.slice(1)]].map((m) => m.join(' ')));
+  return formes.some((f) => f.toLowerCase() === texte) ? null : [...new Set(formes.filter((_, i) => i % 2))];
+}
+
 // Une faute de frappe rendrait un garde-fou inactif sans le dire : elle arrête tout.
 export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
   const ko = (champ, m) => { throw new Erreur(`.agentkit/config.json, ${champ} : ${m}`); };
@@ -43,6 +52,10 @@ export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
   }
   const impossible = g.chemins.find((c) => !motifPossible(c.motif));
   if (impossible) ko('gardeFous.chemins', `le motif « ${impossible.motif} » ne correspondrait jamais. L'écrire depuis la racine du projet, avec des « / », sans « / » ni « ! » au début, « .. » ou espace autour, ex. : db/migrations`);
+  for (const { motif } of g.commandes) {
+    const formes = formesPossibles(motif);
+    if (formes) ko('gardeFous.commandes', `le motif « ${motif} » ne correspondrait jamais : chaque programme est jugé seul, sans guillemets, « sudo », variable ni redirection. ${formes.length ? `Écrire à la place ${formes.map((f) => `« ${f} »`).join(', ')}` : 'Écrire le programme et ses arguments, ex. : npm publish *'}`);
+  }
   textes(g.mcpLecture, 'gardeFous.mcpLecture');
   textes(secretsIgnores, 'secretsIgnores');
   if (!estObjet(g.parOutil)) ko('gardeFous.parOutil', 'objet attendu');

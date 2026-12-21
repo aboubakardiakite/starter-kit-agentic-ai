@@ -891,3 +891,16 @@ test('déployer : copie vers une autre machine et commande envoyée par ssh', ()
     ]),
   ], []);
 });
+
+test('règle personnelle sur un programme écrit avec son chemin', () => {
+  const regle = (motif) => ({ p: politique({ familles: {}, commandes: [{ motif, niveau: 'bloquer' }] }) });
+  assert.deepEqual([
+    ...ecarts('bloquer', ['./outil a', 'A=1 ./outil a', 'sudo ./outil a', 'ls && ./outil a'], regle('./outil *')),
+    ...ecarts('autoriser', ['outil a', '../outil a', './outils a'], regle('./outil *')),
+    ...ecarts('bloquer', ['/usr/bin/outil a', '/usr/bin/OUTIL a'], regle('/usr/bin/outil *')),
+    ...ecarts('bloquer', ['./gradlew bootRun', 'bash -c "./gradlew bootRun"'], regle('./gradlew bootRun')),
+    ...ecarts('bloquer', ['gradlew.bat bootRun'], regle('gradlew.bat *')),
+    ...ecarts('bloquer', ['./gradlew bootRun', 'sh gradlew bootRun', 'gradlew bootRun', '/opt/x/gradlew bootRun'], regle('gradlew bootRun')),
+    ...ecarts('bloquer', ['sh ./x.sh a'], regle('sh ./x.sh *')),
+  ], []);
+});

@@ -291,9 +291,9 @@ class Juge {
   jugerEffets(appel, ctx) {
     let nom = appel.mots[0].toLowerCase().replace(/\.(cmd|bat|ps1)$/, ''); let args = appel.mots.slice(1);
     const { programme } = appel; const lanceur = lanceurJava(nom, args, programme);
-    if (lanceur) { if (lanceur.nom !== nom) this.jugerMotifs(nom, args); ({ nom, args } = lanceur); }
+    if (lanceur) { if (lanceur.nom !== nom) this.jugerMotifs(nom, args, programme); ({ nom, args } = lanceur); }
     if (/[$`]/.test(nom)) this.douter({ general: appel.mots.join(' '), secrets: appel.mots.join(' ') });
-    this.jugerMotifs(nom, args);
+    this.jugerMotifs(nom, args, programme);
     // Une redirection ne dit pas son sens : sans « > » dans le texte, elle ne peut que lire.
     for (const r of appel.redirections) { this.examiner(r, { ecrit: ctx.ecrit }, ctx); if (ctx.ecrit) this.noterEcrit(r, ctx); }
     if (CHANGE_DOSSIER(nom)) { this.deplacer(nom, args, ctx); return; }
@@ -342,9 +342,11 @@ class Juge {
     return texte;
   }
 
-  jugerMotifs(nom, args) {
+  // programme : tel qu'il est écrit, pour une règle comme « ./gradlew x » ou « /usr/bin/x * ».
+  jugerMotifs(nom, args, programme) {
     if (!this.politique.commandes?.length) return;
-    const textes = [[nom, ...args].join(' ')];
+    const ecrit = programme.toLowerCase();
+    const textes = [nom, ...(ecrit === nom ? [] : [ecrit])].map((n) => [n, ...args].join(' '));
     if (nom === 'git') { const { sous, reste } = lireGit(args); textes.push(['git', sous, ...reste].join(' ')); }
     this.motifs ??= this.politique.commandes.map((r) => ({ ...r, motif: r.motif.trim().replace(/^\S+/, (x) => x.toLowerCase()) }));
     for (const { motif, niveau } of this.visees(this.motifs, textes, correspondTexte)) this.retenir(niveau, null, `Commande visée par la politique du projet (${lisible(motif)}).`);

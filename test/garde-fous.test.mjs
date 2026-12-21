@@ -14,6 +14,7 @@ import * as scan from '../skill/scripts/scan.mjs';
 import { entreeHook } from '../skill/scripts/verification.mjs';
 import { KIT, SOURCE, TOUS, CLAUDE, COPILOT, CODEX, GARDE, POLITIQUE, TOUJOURS, PAQUET, projet, lire, json, existe, regler, poser, equiper, kit, familles, decision, parShell, hookCodex, NOMS, avecPath, modifier, texteErreurs, TEMOIN, gitc, cloner, TEMOIN_DE, ecrire, sousProjet } from './aide-garde-fous.mjs';
 import { SECOURS_MS } from './duree.mjs';
+import { Erreur } from '../skill/scripts/erreur.mjs';
 
 // --- Proposition ---
 
@@ -999,4 +1000,13 @@ test('4. Claude et Codex trouvent le contrôle par la même fonction', () => {
 test('5. les réglages que la preuve lit sont des fichiers protégés', async () => {
   const { estProtege } = await import('../skill/scripts/garde/chemins.mjs');
   for (const f of ['.github/copilot/settings.local.json', '.github/copilot/settings.json', '.codex/config.toml', '.claude/settings.local.json']) assert.equal(estProtege(f, false), true, f);
+});
+
+test('règle de commande qui ne peut jamais s’appliquer : refusée, avec la forme à écrire', () => {
+  const avec = (motif) => { const r = equiper(); regler(r, (c) => { c.gardeFous.commandes = [{ motif, niveau: 'bloquer' }]; }); return () => planifier(r); };
+  for (const [motif, forme] of [
+    ['sudo apt *', '« apt * »'], ['env A=1 npm run x', '« npm run x »'], ['A=1 npm run x', '« npm run x »'], ['git commit -m "x *"', '« git commit -m x * »'], ["npm run 'a b'", '« npm run a b »'],
+    ['git add * ; git commit *', '« git add * », « git commit * »'], ['npm test | tee *', '« npm test », « tee * »'], ['npm run a && npm run b', '« npm run a », « npm run b »'], ['npm  publish *', '« npm publish * »'], ['npm test > x', '« npm test »'],
+  ]) assert.throws(avec(motif), (e) => e instanceof Erreur && e.message.includes('gardeFous.commandes') && e.message.includes(forme), motif);
+  for (const motif of ['npm publish *', './gradlew bootRun', '/usr/bin/outil *', 'git push origin *', 'docker compose down *', '*', 'npx prisma *', 'ssh prod *', 'NPM publish', 'env', 'npm run a:b', 'terraform * -auto-approve']) assert.doesNotThrow(avec(motif), motif);
 });
