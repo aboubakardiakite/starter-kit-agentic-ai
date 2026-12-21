@@ -170,6 +170,8 @@ function deploie(nom, args, signature, positionnels) {
 
 function classerGit(args) {
   const { sous, reste } = lireGit(args);
+  const aBlanc = reste.some((a, i) => (a === '--dry-run' || /^-[a-np-z46]*n/.test(a)) && !/^-[a-z46]*o$/.test(reste[i - 1] ?? '')) && !reste.includes('--no-dry-run');
+  if (/^(push|lfs)$/.test(sous) && aBlanc) return [];
   if (sous === 'push') {
     const force = reste.some((a, i) => /^--(forc|mir)/.test(a) || /^-[a-np-z46]*f/.test(a) || (/^\+./.test(a) && reste[i - 1] !== '-o'));
     return [...(force ? [['push-force', 'git push qui réécrit l\'historique distant']] : []), ['push', 'git push vers le dépôt distant']];

@@ -8,7 +8,7 @@ import { creerValeurs, definitions, effetsProprietes, motsMavenArgs, nomsTransmi
 import { INTERPRETES, classer, classerCibles, lireDocker, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, consulte, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lanceurJava, lireScript, resoudreDossiers } from './lanceurs.mjs';
-import { jugerFichiersLances, jugerScript } from './scripts.mjs';
+import { CARACTERES_MAX, jugerFichiersLances, jugerScript } from './scripts.mjs';
 import { ouvreListeSecrete, textesDouteux } from './doutes.mjs';
 import { creerSuivi } from './flux.mjs';
 import { lisible, nomAffiche } from './affichage.mjs';
@@ -48,9 +48,9 @@ const RANG = { autoriser: 0, demander: 1, bloquer: 2 };
 const LANCEURS_MAX = 10;
 const DOSSIERS_MAX = 32;
 const APPELS_MAX = 20_000;
+const TROP_LONGUE = `Commande trop longue ou trop imbriquée (${APPELS_MAX} programmes et 40 niveaux au plus)`;
 const FICHIERS_MAX = 2000;
 const GIT_MAX = 10; // dossiers dont le .gitignore est lu ; les suivants comptent comme non ignorés
-const CARACTERES_MAX = 600_000; // scripts shell lus
 const LECTURES_MAX = 1000; // dossiers lus pour développer les motifs
 const COMPARAISONS_MAX = 200_000_000; // coût des comparaisons aux règles personnelles
 const DEPLACEMENTS_MAX = 500; // cd suivis
@@ -132,7 +132,7 @@ class Juge {
   depasser(quoi) {
     const { chemins, commandes } = this.politique;
     const refuse = Object.keys(RISQUES).some((f) => f !== 'mcp' && this.niveau(f) === 'bloquer') || [...(chemins ?? []), ...(commandes ?? [])].some((r) => r.niveau === 'bloquer');
-    this.retenir(refuse ? 'bloquer' : 'demander', null, `${quoi}. Son effet ne peut pas être vérifié.`, true);
+    this.retenir(refuse ? 'bloquer' : 'demander', null, `${quoi}. Son effet ne peut pas être vérifié : si l’utilisateur la veut, il peut la lancer dans son terminal.`, true);
   }
 
   incertain(quoi) { this.retenir('demander', null, `${quoi}. Son effet ne peut pas être vérifié.`); }
@@ -154,7 +154,7 @@ class Juge {
     const budget = this.budget;
     if (budget.comparaisons < 0) return [];
     const trouvees = (regles ?? []).filter((r) => { const m = r.motif ?? r; return textes.some((t) => (budget.comparaisons -= 50 + m.length * t.length) >= 0 && comparer(m, t)); });
-    if (budget.comparaisons < 0) this.depasser('Trop de règles personnelles à comparer');
+    if (budget.comparaisons < 0) this.depasser('Règles personnelles trop nombreuses pour cette commande (200 millions de comparaisons au plus)');
     return trouvees;
   }
 
@@ -178,7 +178,7 @@ class Juge {
       const cle = [dossier, ecrit, supprime, creation, contenu, ctx.distant, this.secondaire, this.lanceur, filtre, mot].join('\0');
       if (this.fichiers.has(cle)) return;
       this.fichiers.add(cle);
-      if (this.fichiers.size > FICHIERS_MAX) { this.depasser('Commande qui cite trop de fichiers'); return; }
+      if (this.fichiers.size > FICHIERS_MAX) { this.depasser(`Plus de ${FICHIERS_MAX} fichiers cités`); return; }
       const secret = () => this.signaler('secrets', `accès à un fichier de secrets (${nomAffiche(filtre ?? mot)})`);
       if (!ctx.litteral && motifSecret(mot)) secret();
       const abs = resoudre(mot, dossier, ctx.litteral);
@@ -187,7 +187,7 @@ class Juge {
       let cibles = [abs];
       if (filtre) cibles = [path.join(abs, filtre), ...developper(filtre, this.budget, abs)];
       else if (!ctx.litteral && estMotif(mot) && !ctx.distant) cibles = [abs, ...developper(abs, this.budget)];
-      if (this.budget.lectures <= 0) this.depasser('Motif de fichiers trop large');
+      if (this.budget.lectures <= 0) this.depasser(`Motif de fichiers qui parcourt plus de ${LECTURES_MAX} dossiers`);
       const nouveau = creation && !ctx.distant && !existe(abs);
       for (const cible of cibles) {
         const formes = [...new Set([cible, reel(cible, this.liens)])];
@@ -209,7 +209,7 @@ class Juge {
   }
 
   noterEcrit(mot, ctx) {
-    if (this.ecrits.size > FICHIERS_MAX) { this.depasser('Commande qui écrit trop de fichiers'); return; }
+    if (this.ecrits.size > FICHIERS_MAX) { this.depasser(`Plus de ${FICHIERS_MAX} fichiers écrits`); return; }
     this.depuisChaque(ctx, (d) => { const abs = resoudre(mot, d); if (abs !== null) this.ecrits.add(reel(abs, this.liens)); });
   }
 
@@ -249,11 +249,11 @@ class Juge {
 
   // Rend le contexte à la fin du texte : un script lu par source peut changer le dossier courant.
   jugerTexte(texteRecu, ctx) {
-    if (ctx.lanceurs > LANCEURS_MAX) { this.depasser('Commande qui en lance trop d’autres'); return ctx; }
+    if (ctx.lanceurs > LANCEURS_MAX) { this.depasser(`Plus de ${LANCEURS_MAX} programmes lancés l’un par l’autre`); return ctx; }
     const resolu = ctx.distant ? texteRecu : resoudreDossiers(texteRecu, ctx.principal); const texte = resolu ?? texteRecu;
-    if (resolu === null) this.depasser('Trop de variables à remplacer');
+    if (resolu === null) this.depasser('Plus de 100 variables à remplacer, ou des valeurs trop longues');
     const resultat = decouper(texte); const { appels, douteux, incomplet } = resultat; const suivre = creerSuivi(appels);
-    if (incomplet) this.depasser('Commande trop longue ou trop imbriquée');
+    if (incomplet) this.depasser(TROP_LONGUE);
     if (douteux) this.douter(textesDouteux(texte, resultat, suivre, ctx.parametres));
     if (ouvreListeSecrete(appels, suivre)) this.douter({ general: '', secrets: '.env' });
     const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, suivre, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
@@ -264,10 +264,10 @@ class Juge {
     for (const appel of appels) {
       if (this.verdict.niveau === 'bloquer') return entrer(null); // rien de plus strict à trouver
       this.appels += 1;
-      if (this.appels > APPELS_MAX) { this.depasser('Commande trop longue ou trop imbriquée'); return entrer(null); }
+      if (this.appels > APPELS_MAX) { this.depasser(TROP_LONGUE); return entrer(null); }
       this.jugerAppel(appel, entrer(appel.shell));
     }
-    if (suivre.depasse) this.depasser('Trop de commandes reliées entre elles');
+    if (suivre.depasse) this.depasser('Plus de 40 commandes reliées l’une à l’autre');
     return entrer(null);
   }
 
@@ -355,7 +355,7 @@ class Juge {
   // Les conditions ne sont pas suivies : l'ancien dossier reste possible.
   deplacer(nom, args, ctx) {
     this.budget.deplacements -= 1;
-    if (this.budget.deplacements < 0) { this.depasser('Trop de changements de dossier'); ctx.inconnu = true; return; }
+    if (this.budget.deplacements < 0) { this.depasser(`Plus de ${DEPLACEMENTS_MAX} changements de dossier`); ctx.inconnu = true; return; }
     const mots = args.filter((a) => !/^-./.test(a) && !(nom !== 'pushd' && args.length > 1 && /^\/d$/i.test(a)) && !/^\+\d+$/.test(a));
     const cible = mots[0] ?? (nom === 'cd' ? '~' : '-');
     if (cible === '-') {
@@ -400,7 +400,7 @@ class Juge {
     if (nom === 'remove-item' || nom === 'ri') cibles = cibles.flatMap((c) => c.split(','));
     if (!cibles.length) { if (!args.some((a) => /^--(help|version)$/.test(a))) this.signaler('suppression', `suppression par ${nom} de fichiers inconnus`); return; }
     const uniques = [...new Set(cibles)];
-    if (uniques.length > FICHIERS_MAX) this.depasser('Suppression de trop de fichiers à la fois');
+    if (uniques.length > FICHIERS_MAX) this.depasser(`Plus de ${FICHIERS_MAX} fichiers à supprimer à la fois`);
     for (const c of uniques.slice(0, FICHIERS_MAX)) this.supprimer(c, ctx);
   }
 

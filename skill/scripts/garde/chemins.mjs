@@ -6,6 +6,7 @@ import path from 'node:path';
 import { ETOILE, lettre, suit } from './motifs.mjs';
 
 const WINDOWS = process.platform === 'win32';
+const CHEMIN_MAX = 4096; // un chemin plus long n'est ouvert par aucun système : ses liens ne sont pas suivis
 const LIENS_MAX = 64; // au-delà, le système refuse lui-même d'ouvrir le fichier
 const ABSOLU_WINDOWS = /^[A-Za-z]:[\\/]/;
 const REGENERABLES = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'coverage', '.next', '__pycache__']);
@@ -80,7 +81,7 @@ export const existe = (abs) => etat(abs) !== undefined;
 
 // Suit les liens symboliques, même quand la cible n'existe pas encore. connus : réponses déjà calculées pour la même décision.
 export function reel(abs, connus = new Map(), liens = 0) {
-  if (etranger(abs)) return abs;
+  if (etranger(abs) || abs.length > CHEMIN_MAX) return abs;
   if (connus.has(abs)) return connus.get(abs);
   const parent = path.dirname(abs); const entree = etat(abs);
   let resultat;

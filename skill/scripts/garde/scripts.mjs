@@ -3,15 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { existe, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
-import { citer, contenuScript, designe, ecritAvecChemin, lirePaquet, lireShell, lireTexteScript, listerPaquets, situer } from './lanceurs.mjs';
+import { OCTETS_MAX, PAQUETS_MAX, citer, contenuScript, designe, ecritAvecChemin, lirePaquet, lireShell, lireTexteScript, listerPaquets, situer } from './lanceurs.mjs';
 import { lisible, nomAffiche } from './affichage.mjs';
 
-const SCRIPTS_MAX = 5;
+export const CARACTERES_MAX = 600_000; // scripts shell lus
+
+const SCRIPTS_MAX = 20;
+const TROP_DE_SCRIPTS = `Plus de ${SCRIPTS_MAX} scripts qui s’appellent l’un l’autre`;
 const NOM_DEPLOIEMENT = /(^|[:_-])deploy([:_-]|$)/i;
 
 const enCle = (valeurs) => JSON.stringify(valeurs) ?? '';
 
-// Juge des textes une seule fois par situation, 5 niveaux au plus. Un texte déjà jugé l'est encore si une variable qu'il a lue chez son appelant a changé. Rend le contexte du dernier texte jugé.
+// Juge des textes une seule fois par situation, SCRIPTS_MAX niveaux au plus. Un texte déjà jugé l'est encore si une variable qu'il a lue chez son appelant a changé. Rend le contexte du dernier texte jugé.
 function jugerContenu(juge, cle, textes, ctx, suite) {
   const situation = [cle, ctx.principal, ...ctx.dossiers, ctx.inconnu, ctx.distant, juge.secondaire, juge.lanceur, ...suite].join('\0');
   const connus = juge.scripts.get(situation) ?? [];
@@ -29,8 +32,8 @@ const paquetsDe = (juge, d) => { if (!juge.espaces.has(d)) juge.espaces.set(d, l
 
 export function jugerScript(juge, { script, suite, dossiers, filtres, tous, direct }, ctx) {
   const quel = `Script « ${lisible(script)} »`;
-  const inconnu = (p) => (p?.trop ? juge.depasser('Trop de paquets, ou package.json trop gros') : juge.incertain(`${quel} introuvable ou illisible dans package.json`));
-  if (ctx.scripts >= SCRIPTS_MAX) { juge.depasser('Trop de scripts qui s’appellent entre eux'); return; }
+  const inconnu = (p) => (p?.trop ? juge.depasser(`Plus de ${PAQUETS_MAX} paquets, ou un package.json de plus de 1 Mo`) : juge.incertain(`${quel} introuvable ou illisible dans package.json`));
+  if (ctx.scripts >= SCRIPTS_MAX) { juge.depasser(TROP_DE_SCRIPTS); return; }
   if (ctx.machine) juge.incertain(`${quel} lancé sur une autre machine`);
   else if (ctx.inconnu) juge.incertain(`${quel} lancé depuis un dossier courant inconnu`);
   let trouve = false; const departs = [];
@@ -114,10 +117,10 @@ function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = 
     if (texte === undefined) return;
     trouve = true;
     if (texte === null) { illisible('illisible'); return; }
-    if (texte === false) { juge.depasser(`Script ${nomAffiche(fichier)} trop grand`); return; }
+    if (texte === false) { juge.depasser(`Script ${nomAffiche(fichier)} de plus de ${OCTETS_MAX / 1024} Ko`); return; }
     juge.budget.caracteres -= texte.length;
-    if (ctx.scripts >= SCRIPTS_MAX) { juge.depasser('Trop de scripts qui s’appellent entre eux'); return; }
-    if (juge.budget.caracteres < 0) { juge.depasser('Trop de scripts à analyser'); return; }
+    if (ctx.scripts >= SCRIPTS_MAX) { juge.depasser(TROP_DE_SCRIPTS); return; }
+    if (juge.budget.caracteres < 0) { juge.depasser(`Plus de ${CARACTERES_MAX / 1000} Ko de scripts à analyser`); return; }
     const avant = juge.lanceur; juge.lanceur ||= lanceur;
     const fin = jugerContenu(juge, abs, [situer(texte, path.dirname(abs), source)], { ...ctx, principal: d ?? ctx.principal }, suite);
     juge.lanceur = avant;

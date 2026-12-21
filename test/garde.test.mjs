@@ -70,6 +70,7 @@ test('Claude : commandes, fichiers et outils MCP', () => {
   for (const [nom, args, attendu] of [
     ['PowerShell', { command: 'Get-Content .env' }, 'deny'],
     ['Monitor', { command: 'git push', description: 'x' }, 'ask'],
+    ['Monitor', { ws: { url: 'wss://exemple.fr' }, description: 'x' }, null], // sans commande : rien à juger
     ['Read', { file_path: abs('.env') }, 'deny'],
     ['Read', { file_path: abs('src/a.js') }, null],
     ['Write', { file_path: abs('.agentkit/politique.json'), content: '{}' }, 'ask'],

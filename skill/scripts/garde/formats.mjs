@@ -80,6 +80,7 @@ function lireFichiers(nom, args) {
 function traduire(ia, nom, args) {
   if (ia === 'copilot' ? !NATIF_COPILOT(nom) : nom.startsWith('mcp__')) return [{ type: 'mcp', outil: nom }];
   if (nom === 'apply_patch' || (nom === 'Edit' && !cheminsCites(args).length)) return lirePatch(texteDuPatch(args));
+  if (nom === 'Monitor' && args.command === undefined) return []; // il suit alors une adresse, sans rien lancer
   if (COMMANDE(nom)) return [{ type: 'commande', texte: texte(args.command, 'Commande') }];
   const actions = lireFichiers(nom, args);
   if (args.command !== undefined && nom !== 'str_replace_editor') actions.push({ type: 'commande', texte: texte(args.command, 'Commande') });

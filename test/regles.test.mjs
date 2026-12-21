@@ -590,8 +590,8 @@ limite('fichiers cités', `cat ${suiteDe(2100, (i) => `f${i}`).join(' ')}`);
 limite('dossiers lus pour un motif', 'cat n/*/x*', Object.fromEntries(suiteDe(1100, (i) => [`n/${i}/x`, ''])));
 limite('scripts shell trop longs ensemble', 'bash a.sh; bash b.sh; bash c.sh; bash d.sh', Object.fromEntries([...'abcd'].map((n) => [`${n}.sh`, `# ${'x'.repeat(200_000)}\n`])));
 limite('script shell trop gros', 'bash x.sh', { 'x.sh': `# ${'x'.repeat(300_000)}\n` });
-limite('scripts qui s’appellent', 'npm run n1');
-limite('scripts shell qui s’appellent', './s0.sh', Object.fromEntries(suiteDe(8, (i) => [`s${i}.sh`, `bash s${i + 1}.sh\n`])));
+limite('scripts qui s’appellent', 'npm run n1', { 'package.json': JSON.stringify({ scripts: Object.fromEntries(suiteDe(22, (i) => [`n${i + 1}`, `npm run n${i + 2}`])) }) });
+limite('scripts shell qui s’appellent', './s0.sh', Object.fromEntries(suiteDe(23, (i) => [`s${i}.sh`, `bash s${i + 1}.sh\n`])));
 limite('package.json trop gros', 'npm run build', { 'package.json': JSON.stringify({ scripts: { build: 'ls' }, x: 'x'.repeat(2_000_000) }) });
 limite('espaces de travail trop nombreux', 'npm run a --workspaces', { 'package.json': JSON.stringify({ scripts: { a: 'ls' }, workspaces: suiteDe(5000, (i) => `p${i}`) }) });
 limite('lanceurs imbriqués', `${'npx '.repeat(14)}ls`);
@@ -903,4 +903,25 @@ test('règle personnelle sur un programme écrit avec son chemin', () => {
     ...ecarts('bloquer', ['./gradlew bootRun', 'sh gradlew bootRun', 'gradlew bootRun', '/opt/x/gradlew bootRun'], regle('gradlew bootRun')),
     ...ecarts('bloquer', ['sh ./x.sh a'], regle('sh ./x.sh *')),
   ], []);
+});
+
+test('gêne ordinaire : essais à blanc, dotenv-cli, chaînes de scripts et chemin de programme sans fin', () => {
+  const chaine = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`e${i}`, i + 1 < n ? `npm run e${i + 1}` : 'echo fin']));
+  const r = projet({ 'package.json': JSON.stringify({ scripts: { ...chaine(20), test: 'jest', pousser: 'git push' } }) }); const trop = projet({ 'package.json': JSON.stringify({ scripts: chaine(22) }) });
+  assert.deepEqual([
+    ...ecarts('autoriser', ['npx dotenv-cli -e .env -- npm test', 'npx dotenv-cli -e .env -e .env.local npm test', 'pnpm dlx dotenv-cli -e .env -- npm test', 'npm run e0', 'git push --dry-run', 'git push -n origin main', 'git push --dry-run --force', 'git push -nu origin x', 'git lfs push --dry-run origin main'], { r }),
+    ...ecarts('bloquer', ['npx dotenv-cli -e .env -- cat .env', 'git push -fo n', 'git push -o n -f'], { r }),
+    ...ecarts('demander', ['npx dotenv-cli -e .env -- npm run pousser', 'git push origin n', 'git push --dry-run && git push', 'git push -o n', 'git push --dry-run --no-dry-run'], { r }),
+    ...ecarts('bloquer', ['npm run e0'], { r: trop }),
+  ], []);
+  assert.match(juger('npm run e0', { r: trop }).raison, /20 scripts.*dans son terminal/);
+  for (const nom of [`./${'a'.repeat(5000)}`, `./${'a/'.repeat(5000)}x.sh`, `./${'a/'.repeat(1900)}x.sh`, `/${'b'.repeat(5000)}/mvnw`, `"$(pwd)/${'c'.repeat(5000)}"`, `bash ${'d'.repeat(5000)}.sh`, `cd ${'e'.repeat(5000)} && ls`, `source ${'f/'.repeat(3000)}x`, `npm --prefix ${'g'.repeat(5000)} test`]) {
+    for (const suite of ['', ' test']) assert.doesNotThrow(() => juger(nom + suite), nom.slice(0, 20));
+  }
+  for (const type of ['lire', 'ecrire', 'supprimer']) assert.doesNotThrow(() => juger({ type, chemin: 'a/'.repeat(5000), litteral: true }), type);
+});
+
+test('une limite dépassée dit laquelle et propose le terminal', () => {
+  const long = [suiteDe(25_000, () => 'ls').join('; '), `rm ${suiteDe(3000, (i) => `f${i}`).join(' ')}`, suiteDe(600, () => 'cd src').join('; ')];
+  for (const c of long) assert.match(juger(c, { p: politique() }).raison, /\d.*\. Son effet ne peut pas être vérifié : si l’utilisateur la veut, il peut la lancer dans son terminal\.$/, c.slice(0, 20));
 });

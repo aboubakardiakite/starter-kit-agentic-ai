@@ -98,7 +98,7 @@ test('un garde-fou mal écrit est refusé, car il serait inactif sans le dire', 
 test('après appliquer : la copie installée décide pour chaque IA', async () => {
   const r = equiper({ ...PAQUET, '.env': 'X=1' });
   const groupe = json(r, CLAUDE).hooks.PreToolUse[0];
-  assert.equal(groupe.matcher, '^(Bash|PowerShell|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$');
+  assert.equal(groupe.matcher, '^(Bash|PowerShell|Monitor|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$');
   const { command, ...reglages } = groupe.hooks[0];
   assert.equal(groupe.hooks.length, 1);
   assert.deepEqual(reglages, { type: 'command', timeout: 10, onFailure: 'block' });

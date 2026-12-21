@@ -12,7 +12,7 @@ const enTexte = (mots) => mots.map(citer).join(' ');
 // --- Commande interne d'un lanceur ---
 
 // Paquets npm dont la commande porte un autre nom.
-const PAQUETS = { 'firebase-tools': 'firebase', 'netlify-cli': 'netlify', 'aws-cdk': 'cdk', 'sequelize-cli': 'sequelize', 'typeorm-ts-node-commonjs': 'typeorm', 'typeorm-ts-node-esm': 'typeorm', 'del-cli': 'del' };
+const PAQUETS = { 'firebase-tools': 'firebase', 'netlify-cli': 'netlify', 'aws-cdk': 'cdk', 'sequelize-cli': 'sequelize', 'typeorm-ts-node-commonjs': 'typeorm', 'typeorm-ts-node-esm': 'typeorm', 'del-cli': 'del', 'dotenv-cli': 'dotenv' };
 const sansVersion = (m) => { const nom = /^(?:@[\w.-]+\/)?([\w.-]+)(?:@[^/]*)?$/.exec(m)?.[1] ?? m; return Object.hasOwn(PAQUETS, nom) ? PAQUETS[nom] : nom; };
 
 const NPX_VALEUR = parmi('-p --package --cache --userconfig -w --workspace -C --dir --cwd --filter -F --prefix');
@@ -173,7 +173,7 @@ export function lirePaquet(dossier, remonter = true) {
   }
 }
 
-const PAQUETS_MAX = 2000;
+export const PAQUETS_MAX = 2000;
 // Paquets d'un dépôt à plusieurs paquets, d'après `workspaces` ou pnpm-workspace.yaml. Un paquet illisible y figure si la liste ne peut pas être complète.
 export function listerPaquets(racine) {
   let motifs = lirePaquet(racine, false)?.espaces ?? [];
@@ -204,7 +204,7 @@ export function contenuScript(scripts, nom, suite) {
 
 // --- Scripts shell ---
 
-const OCTETS_MAX = 256 * 1024;
+export const OCTETS_MAX = 256 * 1024;
 
 // Fichier lancé par un shell ou par source : { fichier, suite, source }, ou null.
 export function lireShell(nom, args) {

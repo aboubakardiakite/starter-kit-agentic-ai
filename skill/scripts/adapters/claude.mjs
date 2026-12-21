@@ -11,7 +11,7 @@ const LISTE_DU_NIVEAU = { bloquer: 'deny', demander: 'ask' };
 // Copilot lit aussi ce fichier, sans CLAUDE_PROJECT_DIR : avec la variable, ce dossier seul ; sinon la racine du dépôt et le chemin enregistré, comme Codex.
 const trouver = (depot) => `let f;const e=process.env.CLAUDE_PROJECT_DIR;if(e){f=p.join(p.resolve(e),${chaineJs(GARDE)})}else{${trouverDansLeDepot(depot)}}`;
 const groupe = (depot) => ({
-  matcher: '^(Bash|PowerShell|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$',
+  matcher: '^(Bash|PowerShell|Monitor|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$',
   hooks: [{ type: 'command', command: lancerParNode('claude', trouver(depot)), timeout: 10, onFailure: 'block' }],
 });
 
