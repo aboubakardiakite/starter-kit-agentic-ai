@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { scanner } from '../skill/scripts/scan.mjs';
+import { init, planifier, brouillon, appliquer, verifier, nouvelAgent } from '../skill/scripts/agentkit.mjs';
+
+const depot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TOUS = ['claude', 'copilot', 'codex'];
+function projet(fichiers) {
+  const r = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-'));
+  for (const [f, t] of Object.entries(fichiers)) { fs.mkdirSync(path.dirname(path.join(r, f)), { recursive: true }); fs.writeFileSync(path.join(r, f), t); }
+  return r;
+}
+const lire = (r, f) => fs.readFileSync(path.join(r, f), 'utf8');
+const NODE = { 'package.json': '{"scripts":{"test":"jest","build":"nest build"},"dependencies":{"@nestjs/core":"1"}}', '.env': 'SECRET=abc', '.env.example': 'SECRET=' };
+const regler = (r, f) => { const p = path.join(r, '.agentkit/config.json'); const c = JSON.parse(fs.readFileSync(p)); f(c); fs.writeFileSync(p, JSON.stringify(c)); };
+const poser = (r) => appliquer(r, planifier(r).code);
+const agent = (r, plus = {}) => nouvelAgent(r, 'relecteur', { description: 'Relit "tout" : vite', instructions: "Lis C:\\x puis l'API.", ...plus });
+
+test('scan : modules, secrets sans contenu', () => {
+  const r = projet({ ...NODE, 'app/pubspec.yaml': 'dependencies:\n  flutter:\n    sdk: flutter\n', 'api/pom.xml': 'org.springframework.boot', 'node_modules/x/package.json': '{}' });
+  const s = scanner(r);
+  assert.deepEqual(s.modules.map((m) => m.dossier), ['.', 'api', 'app']);
+  assert.equal(s.commandes['app:test'].commande, 'flutter test');
+  assert.equal(s.commandes['api:test'].commande, 'mvn test');
+  assert.deepEqual(s.secrets, ['.env']);
+  assert.ok(!JSON.stringify(s).includes('abc'));
+});
+
+test('seul ce qui est validé est généré, et rien sans le bon code', () => {
+  const r = projet(NODE); init(r, TOUS);
+  regler(r, (c) => { c.commandes.test.statut = 'valide'; });
+  brouillon(r);
+  assert.ok(!fs.existsSync(path.join(r, 'AGENTS.md')));
+  assert.throws(() => appliquer(r, undefined), /Code absent/);
+  const { code } = planifier(r);
+  regler(r, (c) => { c.description = 'changé'; });
+  assert.throws(() => appliquer(r, code), /périmé/);
+  poser(r);
+  assert.match(lire(r, 'AGENTS.md'), /npm run test/);
+  assert.doesNotMatch(lire(r, 'AGENTS.md'), /npm run build/);
+  assert.deepEqual(JSON.parse(lire(r, '.claude/settings.json')).permissions.deny, ['Read(./.env)', 'Edit(./.env)']);
+  assert.deepEqual(verifier(r).erreurs, []);
+});
+
+test('le texte et les réglages existants sont conservés', () => {
+  const r = projet({ ...NODE, 'CLAUDE.md': 'Mes consignes\n', '.claude/settings.json': '{"model":"x","permissions":{"deny":["Read(./a)"],"allow":["Bash(ls)"]}}' });
+  init(r, ['claude']); poser(r);
+  assert.equal(lire(r, 'CLAUDE.md'), '@AGENTS.md\n\nMes consignes\n');
+  regler(r, (c) => { c.interdits = []; }); poser(r);
+  assert.deepEqual(JSON.parse(lire(r, '.claude/settings.json')), { model: 'x', permissions: { deny: ['Read(./a)'], allow: ['Bash(ls)'] } });
+  assert.equal(lire(r, 'CLAUDE.md').match(/@AGENTS/g).length, 1);
+});
+
+test('AGENTS.md et CLAUDE.md déjà remplis : seule la section est ajoutée, une fois', () => {
+  const r = projet({ ...NODE, 'AGENTS.md': 'Doc A\n', 'CLAUDE.md': `Doc C\n${'x'.repeat(50000)}\n` });
+  init(r, ['claude']); poser(r);
+  const c = lire(r, 'CLAUDE.md');
+  assert.match(c, /^Doc C/);
+  assert.doesNotMatch(c, /@AGENTS\.md/);
+  assert.equal(c.match(/agentkit:debut/g).length, 1);
+  assert.deepEqual(verifier(r).erreurs, []);
+  assert.match(verifier(r).alertes.join(), /CLAUDE\.md pèse 49 Ko/);
+});
+
+test('scan : pas de doublon natif ni de sous-module Gradle', () => {
+  const r = projet({ 'app/pubspec.yaml': 'name: x', 'app/android/build.gradle': '', 'api/build.gradle': '', 'api/core/build.gradle': '' });
+  assert.deepEqual(scanner(r).modules.map((m) => m.dossier), ['api', 'app']);
+});
+
+test('relancer init garde les choix', () => {
+  const r = projet(NODE); init(r, ['codex']);
+  regler(r, (c) => { c.commandes.test = { ...c.commandes.test, commande: 'npm test -- --ci', statut: 'valide' }; });
+  const { config } = init(r);
+  assert.deepEqual(config.outils, ['codex']);
+  assert.equal(config.commandes.test.commande, 'npm test -- --ci');
+});
+
+test('un agent est traduit pour chaque IA', () => {
+  const r = projet(NODE); init(r, TOUS); agent(r); poser(r);
+  assert.match(lire(r, '.claude/agents/relecteur.md'), /tools: Read, Grep, Glob\n/);
+  assert.match(lire(r, '.github/agents/relecteur.agent.md'), /tools: \["read","search"\]/);
+  assert.match(lire(r, '.codex/agents/relecteur.toml'), /Ne modifie aucun fichier/);
+});
+
+test('une modification à la main bloque tout, sauf remplacement demandé', () => {
+  const r = projet(NODE); init(r, ['claude']); agent(r); poser(r);
+  const f = '.claude/agents/relecteur.md';
+  fs.appendFileSync(path.join(r, f), 'ajout');
+  assert.throws(() => poser(r), /Modifié à la main/);
+  assert.match(verifier(r).erreurs.join(), /modifié à la main/);
+  appliquer(r, planifier(r, [f]).code, [f]);
+  assert.doesNotMatch(lire(r, f), /ajout/);
+});
+
+test('verifier repère une commande disparue et un agent orphelin', () => {
+  const r = projet(NODE); init(r, TOUS); agent(r);
+  regler(r, (c) => { c.commandes.test.statut = 'valide'; }); poser(r);
+  fs.writeFileSync(path.join(r, 'package.json'), '{}');
+  regler(r, (c) => { c.outils = ['claude']; });
+  const v = verifier(r);
+  assert.match(v.erreurs.join(), /commande test introuvable/);
+  assert.match(v.alertes.join(), /relecteur\.toml/);
+});
+
+test('entrées refusées', () => {
+  const r = projet(NODE);
+  assert.throws(() => init(r, ['gemini']), /non prise en charge/);
+  assert.throws(() => init(r, ['constructor']), /non prise en charge/);
+  assert.throws(() => nouvelAgent(r, '../x', {}), /Nom invalide/);
+});
+
+test('pas d\'écriture hors du projet par lien symbolique', { skip: process.platform === 'win32' }, () => {
+  const r = projet(NODE); init(r, ['claude']); agent(r);
+  fs.symlinkSync(projet({}), path.join(r, '.claude'));
+  assert.throws(() => planifier(r), /sort du projet/);
+});
+
+test('installation puis lancement en ligne de commande', () => {
+  const r = projet(NODE);
+  const lancer = (...a) => spawnSync(process.execPath, a, { cwd: r, encoding: 'utf8' });
+  assert.equal(lancer(path.join(depot, 'installer.mjs'), '--outils', 'claude,codex').status, 0);
+  assert.ok(fs.existsSync(path.join(r, '.agents/skills/starter-kit-agentique/SKILL.md')));
+  const kit = '.claude/skills/starter-kit-agentique/scripts/agentkit.mjs';
+  assert.equal(lancer(kit, 'init', '--outils', 'claude').status, 0);
+  const b = lancer(kit, 'brouillon');
+  const code = b.stdout.match(/--code (\w+)/)[1];
+  assert.equal(lancer(kit, 'appliquer', '--code', code).status, 0);
+  assert.equal(lancer(kit, 'verifier').status, 0);
+  assert.equal(lancer(kit, 'inconnu').status, 1);
+});

@@ -1,0 +1,11 @@
+{
+  "name": "starter-kit-agentique",
+  "version": "0.1.0",
+  "description": "Scanne un projet, génère ses instructions IA et ses agents pour Claude Code, Copilot et Codex, après validation.",
+  "type": "module",
+  "private": true,
+  "bin": { "starter-kit-agentique": "installer.mjs" },
+  "files": ["installer.mjs", "skill"],
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=20" }
+}
