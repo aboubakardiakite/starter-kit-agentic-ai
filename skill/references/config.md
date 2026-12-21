@@ -1,3 +1,5 @@
+À lire avant de modifier un fichier de `.agentkit/`. Les niveaux et leur sens : `references/garde-fous.md`. La méthode pour un agent : `references/agents.md`.
+
 # `.agentkit/config.json`
 
 ```json
@@ -14,8 +16,8 @@
   ],
   "secretsIgnores": [],
   "gardeFous": {
-    "familles": { "suppression": "demander", "push": "demander", "secrets": "bloquer" },
-    "chemins": [{ "motif": "db/migrations", "niveau": "demander" }],
+    "familles": { "suppression": "demander", "push": "demander", "secrets": "bloquer", "protection": "demander" },
+    "chemins": [{ "motif": "config/production", "niveau": "bloquer" }],
     "commandes": [],
     "mcpLecture": [],
     "parOutil": {}
@@ -23,17 +25,19 @@
 }
 ```
 
-- `statut` : `a_valider`, `valide` ou `refuse`. Seul `valide` est généré.
-- `source` : fichier d'origine, ou `utilisateur` pour une commande ajoutée à la main.
+- `statut` : `a_valider`, `valide` ou `refuse`. Seul `valide` est généré. `a_valider` est rappelé à chaque `brouillon`, `refuse` ne l'est plus.
+- `source` : fichier d'origine, ou `utilisateur` pour toute commande que le scan n'a pas trouvée : sinon `verifier` la signale comme introuvable.
+- `dossier` : dossier où lancer la commande, relatif à la racine.
 - `origine` : `utilisateur`, un fichier, ou `supposition de l'IA`.
-- `niveau`, partout : `bloquer`, `demander` ou `autoriser`. Un nom ou un niveau mal écrit arrête `brouillon`.
-- `gardeFous.familles` : `suppression`, `suppression-hors-projet`, `push`, `push-force`, `base-modification`, `base-suppression`, `deploiement`, `secrets`, `mcp`, `protection`. Une famille absente est inactive. `init` les propose une seule fois : `base-…` selon le scan, les autres toujours.
-- `gardeFous.chemins` : règles personnelles, `motif` relatif à la racine (`*` et `**` acceptés). À la création, `init` y ajoute au niveau `bloquer` les fichiers Java qui contiennent souvent des mots de passe (`application-local.*`, `application-local-*`, `application-dev.*`, `application-dev-*`, `settings.xml`, `liquibase.properties`, `flyway.conf`, `flyway.toml`), trouvés par leur nom. Changer `niveau` ou retirer la ligne suffit à lever la règle.
-- `gardeFous.commandes` : règles personnelles sur le texte d'une commande, ex. `{ "motif": "npm publish *", "niveau": "bloquer" }`.
-- `gardeFous.mcpLecture` : noms des outils MCP sans effet, que l'utilisateur a déclarés lui-même.
-- `gardeFous.parOutil` : niveau différent pour une IA, ex. `{ "codex": { "mcp": "autoriser" } }`.
-- Rien de tout cela n'agit avant `appliquer`, qui écrit `.agentkit/politique.json` et le contrôle dans `.agentkit/garde/`. Ne pas modifier ces fichiers à la main.
-- `secretsIgnores` : secrets détectés mais volontairement non protégés, plus d'alerte. Y mettre aussi un fichier Java signalé par `init` et à laisser lisible.
+- `niveau`, partout : `bloquer`, `demander` ou `autoriser`. Une clé de `gardeFous`, une famille, une IA ou un niveau mal écrit arrête `init` et `brouillon`. Plusieurs règles pour une même action : la plus stricte gagne.
+- `gardeFous.familles` : `suppression`, `suppression-hors-projet`, `push`, `push-force`, `base-modification`, `base-suppression`, `deploiement`, `secrets`, `mcp`, `protection`. `init` les propose toutes, une seule fois, quel que soit le projet. Une famille absente est inactive : garde les dix, même à `autoriser`.
+- `gardeFous.chemins` : règles sur des fichiers ou dossiers. `motif` part de la racine du projet, avec des `/` ; `*` vaut dans un dossier, `**` en traverse plusieurs, et un dossier couvre son contenu. **La règle vaut pour la lecture comme pour la modification.** Pour laisser lire mais demander de ne pas modifier, écris une phrase dans `regles`, sans contrôle.
+- À la création de la configuration, `init` ajoute à `gardeFous.chemins`, au niveau `bloquer`, les fichiers Java qui contiennent souvent des mots de passe et qu'il a trouvés par leur nom : `application-local.*`, `application-local-*`, `application-dev.*`, `application-dev-*`, `settings.xml`, `liquibase.properties`, `flyway.conf`, `flyway.toml`. Ensuite, il les signale sans rien ajouter.
+- `gardeFous.commandes` : règles sur le texte d'une commande, ex. `{ "motif": "npm publish *", "niveau": "bloquer" }`. `*` vaut n'importe quel texte. Commence par le nom du programme : un motif qui commence par `sudo`, `./`, un chemin ou une variable ne correspond jamais, et rien ne le signale.
+- `gardeFous.mcpLecture` : noms exacts, sans `*`, des outils MCP que l'utilisateur a déclarés sans effet.
+- `gardeFous.parOutil` : niveau différent d'une famille pour une seule IA (`claude`, `copilot` ou `codex`), ex. `{ "copilot": { "push": "bloquer" } }`.
+- `secretsIgnores` : chemins de secrets à laisser lisibles, qui ne sont plus signalés. Seul moyen de lever `secrets` pour un fichier. Ne lève pas une règle de `gardeFous.chemins` : retire-la aussi.
+- Rien de tout cela n'agit avant `appliquer`, qui écrit `.agentkit/politique.json` et le contrôle dans `.agentkit/garde/`. Ne modifie pas ces fichiers à la main.
 - Une configuration version 1 (champ `interdits`) est migrée automatiquement.
 
 # `.agentkit/agents/<nom>.json`
@@ -45,12 +49,13 @@
   "acces": "lecture",
   "instructions": "Rôle, étapes, limites et format de sortie.",
   "sources": ["db/migrations", "docs/schema.md"],
-  "commandes": ["test"],
+  "commandes": [],
   "essai": { "etat": "non_fait" }
 }
 ```
 
 - `sources` : fichiers ou dossiers ordinaires du projet, relatifs, sans motif ni secret. Vide ou absent : une alerte.
-- `commandes` : noms de commandes de la configuration, au statut `valide`. Un accès `complet` est nécessaire pour les lancer.
-- `essai` : écrit par `essai <nom> --etat reussi|echoue --resume "…"`, avec l'empreinte de ce que l'agent reçoit (définition et texte des commandes citées). Ne pas l'écrire à la main. Déclaration de l'IA, pas preuve ; `echoue` bloque `appliquer`.
-- Un chemin entre accents graves dans `instructions` doit exister dans le projet ; un chemin à créer s'écrit sans accents graves. Aucune autre clé n'est admise.
+- `commandes` : noms de commandes de la configuration, au statut `valide`. Un accès `complet` est nécessaire pour les lancer : avec un autre accès, laisse la liste vide.
+- `essai` : écrit par `essai <nom> --etat reussi|echoue --resume "…"`, avec l'empreinte de ce que l'agent reçoit (définition et texte des commandes citées). Ne l'écris pas à la main. Déclaration de l'IA, pas preuve ; `echoue` bloque `appliquer`.
+- `instructions` : un chemin avec un `/`, entre accents graves, doit exister dans le projet ; un chemin à créer s'écrit sans accents graves.
+- Aucune autre clé n'est admise.
