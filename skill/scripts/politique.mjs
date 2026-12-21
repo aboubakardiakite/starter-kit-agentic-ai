@@ -21,6 +21,8 @@ const motifPossible = (motif) => motif === motif.trim() && !/^(!|~(\/|$)|[a-z]:)
 const sansEffet = (motif) => `le motif « ${motif} » ne correspondrait jamais. L'écrire depuis la racine du projet, avec des « / », sans « / » ni « ! » au début, « .. » ou espace autour, ex. : db/migrations`;
 const refuser = (champ, m) => { throw new Erreur(`.agentkit/config.json, ${champ} : ${m}`); };
 
+const LISTE_DE_REGLES = `liste de { motif, niveau } attendue, niveau parmi ${NIVEAUX.join(', ')}`;
+
 const VERSION = 2;
 // Configuration version 1 ou 2 → version 2, sans modifier l'original. Relancer la migration ne change rien.
 // Le champ `interdits` de la version 1 est contrôlé ici : après la conversion, un message nommerait un champ que son fichier ne contient pas.
@@ -32,8 +34,11 @@ export function migrer(config) {
     const impossible = interdits.find((m) => !motifPossible(m));
     if (impossible !== undefined) refuser('interdits', sansEffet(impossible));
   }
-  const chemins = [...(reste.gardeFous?.chemins ?? [])];
-  if (!reste.version || reste.version < 2) for (const motif of interdits) if (!chemins.some((c) => c.motif === motif)) chemins.push({ motif, niveau: 'bloquer' });
+  if (reste.gardeFous !== undefined && !estObjet(reste.gardeFous)) refuser('gardeFous', 'objet attendu');
+  const { chemins: recus = [] } = reste.gardeFous ?? {};
+  if (!Array.isArray(recus)) refuser('gardeFous.chemins', LISTE_DE_REGLES);
+  const chemins = [...recus];
+  if (!reste.version || reste.version < 2) for (const motif of interdits) if (!chemins.some((c) => c?.motif === motif)) chemins.push({ motif, niveau: 'bloquer' });
   return { ...reste, version: VERSION, secretsIgnores: reste.secretsIgnores ?? [], gardeFous: { ...VIDE(), ...reste.gardeFous, chemins } };
 }
 
@@ -59,7 +64,7 @@ export function controlerPolitique({ gardeFous: g, secretsIgnores }) {
   for (const cle of Object.keys(g)) if (!Object.hasOwn(VIDE(), cle)) ko('gardeFous', `champ inconnu « ${cle} ». Disponibles : ${Object.keys(VIDE()).join(', ')}`);
   familles(g.familles, 'gardeFous.familles');
   for (const champ of ['chemins', 'commandes']) {
-    if (!Array.isArray(g[champ]) || g[champ].some((r) => typeof r?.motif !== 'string' || !r.motif.trim() || !NIVEAUX.includes(r.niveau))) ko(`gardeFous.${champ}`, `liste de { motif, niveau } attendue, niveau parmi ${NIVEAUX.join(', ')}`);
+    if (!Array.isArray(g[champ]) || g[champ].some((r) => typeof r?.motif !== 'string' || !r.motif.trim() || !NIVEAUX.includes(r.niveau))) ko(`gardeFous.${champ}`, LISTE_DE_REGLES);
   }
   const impossible = g.chemins.find((c) => !motifPossible(c.motif));
   if (impossible) ko('gardeFous.chemins', sansEffet(impossible.motif));

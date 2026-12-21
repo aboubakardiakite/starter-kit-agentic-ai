@@ -68,7 +68,8 @@ export function chargerTous(racine) {
   const d = cible(racine, AGENTS);
   if (!fs.existsSync(d)) return { agents: [], erreurs: [], casses: [] };
   const agents = []; const erreurs = []; const casses = [];
-  for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.json')).sort()) {
+  let noms; try { noms = fs.readdirSync(d); } catch (e) { throw new Erreur(`${AGENTS} ${e.code === 'ENOTDIR' ? 'n\'est pas un dossier' : 'est illisible, vérifier ses droits'}`); }
+  for (const f of noms.filter((x) => x.endsWith('.json')).sort()) {
     try { agents.push(chargerAgent(racine, f)); } catch (e) {
       erreurs.push(e instanceof Erreur ? (e.message.startsWith('Agent ') ? e.message : `Agent ${f} : ${e.message}`) : `Agent ${f} : illisible (${e.code ?? 'erreur'})`);
       casses.push(f.slice(0, -5));

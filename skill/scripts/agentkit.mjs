@@ -28,15 +28,24 @@ function verifierOutils(outils) {
 
 export { chargerAgents, essai };
 
+// Le reste de la configuration, relu et corrigé à la main : une valeur d'une autre forme est refusée en nommant son champ.
+function controlerConfig(config) {
+  const ko = (champ, m) => { throw new Erreur(`${CONFIG}, ${champ} : ${m}`); };
+  const estObjet = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
+  if (typeof config.description !== 'string') ko('description', 'texte attendu');
+  if (!Array.isArray(config.regles) || config.regles.some((r) => !estObjet(r) || typeof r.texte !== 'string')) ko('regles', 'liste de { texte, origine, statut } attendue');
+  if (!estObjet(config.commandes)) ko('commandes', 'objet { nom: { commande, statut } } attendu');
+  for (const [nom, v] of Object.entries(config.commandes)) if (!estObjet(v)) ko('commandes', `la commande ${visible(JSON.stringify(nom))} doit être un objet { commande, statut }`);
+  controlerPolitique(config);
+}
+
 export function chargerConfig(racine) {
   const c = lireJson(racine, CONFIG, null);
   if (!c) throw new Erreur('Configuration absente : lancer d\'abord init --outils …');
   verifierOutils(c.outils);
   const config = migrer({ description: '', commandes: {}, regles: [], ...c });
-  controlerPolitique(config);
-  if (typeof config.commandes !== 'object' || config.commandes === null || Array.isArray(config.commandes)) throw new Erreur(`${CONFIG} : commandes doit être un objet { nom: { commande, statut } }`);
+  controlerConfig(config);
   for (const [nom, v] of Object.entries(config.commandes)) {
-    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Erreur(`${CONFIG} : la commande ${visible(JSON.stringify(nom))} doit être un objet { commande, statut }`);
     if (v.statut === 'valide' && (typeof v.commande !== 'string' || !v.commande.trim())) throw new Erreur(`La commande ${visible(JSON.stringify(nom))} est validée sans texte de commande dans ${CONFIG}.`);
   }
   return config;
@@ -68,9 +77,9 @@ export function init(racine, outils) {
   const scan = scanner(racine);
   const avant = lireJson(racine, CONFIG, null);
   const c = migrer({ langue: 'fr', description: '', outils: [], commandes: {}, regles: [], ...avant });
-  const nouvelles = !avant?.gardeFous?.familles; // proposées une fois : les choix faits ensuite sont gardés, même {}
+  const nouvelles = avant?.gardeFous?.familles === undefined; // proposées une fois : les choix faits ensuite sont gardés, même {}
   if (nouvelles) c.gardeFous.familles = proposer().familles;
-  controlerPolitique(c);
+  controlerConfig(c);
   if (outils) c.outils = [...new Set(outils)];
   verifierOutils(c.outils);
   const infos = [];
@@ -106,7 +115,9 @@ function section(c) {
   const interdits = consignes(c.gardeFous);
   if (interdits.length) l.push('## Ne jamais lire ni modifier', '', ...interdits.map((i) => `- ${i}`), '');
   while (l.at(-1) === '') l.pop();
-  return [...l, FIN].join('\n');
+  // Un repère écrit dans un texte du projet ferait remplacer le mauvais morceau, et le fichier grossirait à chaque fois.
+  const [debut, ...reste] = l;
+  return [debut, ...reste.map((t) => t.replace(/<!--\s*agentkit:/gi, '&lt;!-- agentkit:')), FIN].join('\n');
 }
 
 function fusionner(avant, bloc, fichier) {

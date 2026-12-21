@@ -276,3 +276,45 @@ test('texte affiché : les caractères invisibles ou trompeurs sont montrés par
   assert.equal(visible(intact), intact);
   assert.equal(visible(visible('a\u202eb')), 'a<U+202E>b');
 });
+
+test('repère du kit écrit dans une règle, une description ou une commande : AGENTS.md ne grossit pas', () => {
+  const r = projet({ ...NODE, 'AGENTS.md': 'Avant\n', 'CLAUDE.md': 'Pour Claude\n' }); init(r, ['claude']);
+  const f = path.join(r, '.agentkit/config.json'); const c = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const [debut, fin] = ['<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->', '<!-- agentkit:fin -->'];
+  Object.assign(c, { description: `Garder ${debut} ici`, regles: [{ texte: `Ne pas retirer ${fin} ni <!--agentkit:fin-->`, statut: 'valide' }], commandes: { [`x ${fin}`]: { commande: `echo '${fin}'`, dossier: fin, source: 'utilisateur', statut: 'valide' } } });
+  fs.writeFileSync(f, JSON.stringify(c));
+  appliquer(r, planifier(r).code);
+  for (const m of ['AGENTS.md', 'CLAUDE.md']) {
+    const texte = fs.readFileSync(path.join(r, m), 'utf8');
+    assert.equal(texte.split('<!-- agentkit:').length, 3, m); assert.ok(texte.endsWith(`${fin}\n`));
+    assert.ok(texte.includes('Ne pas retirer &lt;!-- agentkit:fin -->'));
+  }
+  assert.deepEqual(planifier(r).plan.filter((p) => p.etat !== 'identique'), []);
+  c.regles.push({ texte: 'Une de plus', statut: 'valide' }); fs.writeFileSync(f, JSON.stringify(c)); appliquer(r, planifier(r).code);
+  const texte = fs.readFileSync(path.join(r, 'AGENTS.md'), 'utf8');
+  assert.equal(texte.split('Une de plus').length, 2); assert.equal(texte.split('# Instructions du projet').length, 2);
+});
+
+test('configuration abîmée : une erreur lisible, jamais une panne', () => {
+  const lancer = (r, ...a) => spawnSync(process.execPath, [path.join(depot, 'skill/scripts/agentkit.mjs'), ...a], { cwd: r, encoding: 'utf8' });
+  const cas = {
+    regles: [[null], 5, {}, ['x'], [{ texte: 5, statut: 'valide' }], null], commandes: [null, 5, [], { test: null }], gardeFous: [5, [], null, 'x', { chemins: 5 }, { chemins: {} }, { chemins: null }, { chemins: [null] }, { commandes: 5 }, { commandes: [null] }, { familles: null }, { parOutil: null }], secretsIgnores: [5, {}], description: [5, {}],
+  };
+  for (const [champ, valeurs] of Object.entries(cas)) for (const valeur of valeurs) {
+    const r = projet(NODE); init(r, ['claude']);
+    const f = path.join(r, '.agentkit/config.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), [champ]: valeur })); const avant = fs.readFileSync(f, 'utf8');
+    for (const commande of ['init', 'brouillon', 'verifier']) {
+      const s = lancer(r, commande); const ou = `${commande} ${champ} ${JSON.stringify(valeur)}`;
+      assert.equal(s.status, 1, `${ou}\n${s.stdout}${s.stderr}`); assert.match(s.stderr, /^Erreur : [^\n]*config\.json/, `${ou}\n${s.stderr}`); assert.match(s.stderr, new RegExp(champ), ou); assert.doesNotMatch(s.stderr, /\n\s+at /);
+    }
+    assert.equal(fs.readFileSync(f, 'utf8'), avant);
+  }
+});
+
+test('dossier des agents illisible ou remplacé par un fichier : erreur lisible', () => {
+  const lancer = (r) => spawnSync(process.execPath, [path.join(depot, 'skill/scripts/agentkit.mjs'), 'brouillon'], { cwd: r, encoding: 'utf8' });
+  const r = projet(NODE); init(r, ['claude']); fs.writeFileSync(path.join(r, '.agentkit/agents'), 'x');
+  const cas = [r];
+  if (process.platform !== 'win32' && process.getuid() !== 0) { const d = projet(NODE); init(d, ['claude']); fs.mkdirSync(path.join(d, '.agentkit/agents')); fs.chmodSync(path.join(d, '.agentkit/agents'), 0); cas.push(d); }
+  for (const x of cas) { const s = lancer(x); assert.equal(s.status, 1); assert.match(s.stderr, /^Erreur : \.agentkit\/agents [^\n]*\n$/); }
+});
