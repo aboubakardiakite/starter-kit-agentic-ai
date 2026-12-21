@@ -2,7 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { aDemander } from '../politique.mjs';
-import { chaineJs, dossiersDepuisLaRacine, fusionnerHooks, lancerParNode, trouverDansLeDepot } from './hooks.mjs';
+import { lire } from '../fichiers.mjs';
+import { dossiersDuDepot } from '../garde/chemins.mjs';
+import { chaineJs, fusionnerHooks, lancerParNode, trouverDansLeDepot } from './hooks.mjs';
 
 // Codex n'a pas de liste d'outils par agent : l'accès est une consigne, la vraie limite est le sandbox de la session.
 const CONSIGNE = {
@@ -24,50 +26,13 @@ function commandes(depot) {
 // PowerShell peut changer le code 2 en 1, que Codex laisse passer : tout échec, celui du contrôle compris, devient un « deny » avec le code 0.
 const REFUS_WINDOWS = `process.on('exit',function(c){if(c){require('fs').writeSync(1,JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:${chaineJs('Garde-fous : contrôle impossible, action refusée par prudence.')}}}));process.exitCode=0}});`;
 
-// Lignes TOML complètes, sans commentaires : un tableau ou une table en ligne répartis sur plusieurs lignes n'en font qu'une.
-// null si une chaîne ou un crochet reste ouvert : on ne sait plus ce que le fichier dit.
-function lignesToml(texte) {
-  const lignes = []; let courante = ''; let profondeur = 0;
-  for (const brut of texte.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    let guillemet = null;
-    for (let i = 0; i < brut.length; i++) {
-      const c = brut[i];
-      if (guillemet) { courante += c; if (c === '\\' && guillemet === '"') courante += brut[++i] ?? ''; else if (c === guillemet) guillemet = null; } else if (c === '#') break;
-      else { if (c === '"' || c === "'") guillemet = c; else if (c === '[' || c === '{') profondeur++; else if (c === ']' || c === '}') profondeur--; courante += c; }
-    }
-    if (guillemet || profondeur < 0) return null;
-    if (profondeur === 0) { lignes.push(courante.trim()); courante = ''; } else courante += ' ';
-  }
-  return profondeur === 0 ? lignes.filter(Boolean) : null;
-}
-const CLES_HOOKS = ['hooks', 'codex_hooks']; // le second est l'ancien nom
-
-// Réglages d'un config.toml qui parlent des hooks de Codex, lus sans bibliothèque : { coupe } ou { incertain: raison } ou null.
-// Le lecteur ne comprend pas tout le TOML : ce qu'il ne comprend pas est « incertain », jamais « hooks actifs ».
-export function lireReglagesHooks(texte) {
-  const lignes = lignesToml(texte);
-  if (lignes === null) return { incertain: 'une chaîne ou un tableau reste ouvert' };
-  const cles = (t) => t.split('.').map((x) => x.trim().replace(/^(["'])(.*)\1$/, '$2'));
-  let table = []; let incertain = null;
-  const valeur = (v, quoi) => { if (v === 'false') return true; if (v !== 'true') incertain ??= `${quoi} vaut « ${v} »`; return false; };
-  for (const l of lignes) {
-    const entete = /^\[\[?([^[\]]+)\]\]?$/.exec(l);
-    const egal = l.indexOf('=');
-    const cle = entete ? entete[1] : l.slice(0, Math.max(egal, 0));
-    if (l.startsWith('[') && !entete) { incertain ??= 'en-tête illisible'; continue; }
-    if (egal < 0 && !entete) continue;
-    if (/\\/.test(cle)) { incertain ??= 'une clé ou un en-tête contient une barre oblique inverse'; continue; }
-    if (/["'][^"']*\.[^"']*["']/.test(cle)) { incertain ??= 'une clé entre guillemets contient un point'; continue; }
-    if (entete) { table = cles(entete[1]); continue; }
-    const chemin = [...table, ...cles(cle)]; const v = l.slice(egal + 1).trim();
-    if (chemin[0] !== 'features') continue;
-    if (chemin.length === 2 && CLES_HOOKS.includes(chemin[1])) { if (valeur(v, `features.${chemin[1]}`)) return { coupe: true }; } else if (chemin.length === 1) {
-      if (!v.startsWith('{') || !v.endsWith('}')) { incertain ??= 'features n’est pas une table en ligne lisible'; continue; }
-      for (const m of v.matchAll(/(?:^|[{,])\s*(["']?)(hooks|codex_hooks)\1\s*=\s*([^,}]+)/g)) if (valeur(m[3].trim(), `features.${m[2]}`)) return { coupe: true };
-    }
-  }
-  if (!incertain && /(\"\"\"|''')/.test(texte) && /hooks/.test(texte)) incertain = 'le fichier contient des textes sur plusieurs lignes';
-  return incertain ? { incertain } : null;
+// Ce qu'un config.toml dit des hooks. Le TOML n'est pas compris : couper les hooks demande d'écrire « hooks », en clair ou avec un échappement (codex.md, « Turn hooks off »).
+function reglageHooks(dossiers, dossier) {
+  let texte;
+  try { texte = lire(dossiers[0], path.relative(dossiers[0], path.join(dossier, REGLAGES))); } catch { return { incertain: true, texte: 'est illisible ou sort du dépôt : ses réglages de hooks sont inconnus, non prouvé.' }; }
+  if (texte === null || !/hooks|\\[ux]/i.test(texte)) return null;
+  if (/^[ \t]*(features\.)?(codex_)?hooks[ \t]*=[ \t]*false[ \t]*(#.*)?\r?$/m.test(texte)) return { coupe: true, texte: 'coupe les hooks de Codex (hooks = false) : le contrôle ne tournera pas.' };
+  return { incertain: true, texte: 'parle peut-être des hooks de Codex (le mot « hooks » ou un caractère échappé) : non prouvé.' };
 }
 
 export default {
@@ -82,13 +47,11 @@ export default {
     avertir({ depot, politique, racine }) {
       const demandes = aDemander(politique, 'codex');
       // Codex lit le .codex/config.toml de chaque dossier, de la racine du dépôt jusqu'au dossier de la session.
-      const reglages = dossiersDepuisLaRacine(racine).map((dir) => {
-        const rel = path.relative(racine, path.join(dir, REGLAGES)).split(path.sep).join('/');
-        try { return { rel, ...(lireReglagesHooks(fs.readFileSync(path.join(dir, REGLAGES), 'utf8')) ?? {}) }; } catch (e) { return e.code === 'ENOENT' ? {} : { rel, incertain: 'fichier illisible' }; }
-      });
+      const dossiers = dossiersDuDepot(fs.realpathSync(racine));
+      const reglages = dossiers.map((d) => [d, reglageHooks(dossiers, d)]).filter(([, r]) => r)
+        .map(([d, r]) => ({ ...r, texte: `${path.relative(dossiers.at(-1), path.join(d, REGLAGES)).split(path.sep).join('/')} ${r.texte}` }));
       return [
-        ...reglages.filter((g) => g.coupe).map((g) => ({ texte: `${g.rel} coupe les hooks de Codex ([features] hooks = false) : le contrôle ne tournera pas.`, coupe: true })),
-        ...reglages.filter((g) => g.incertain).map((g) => ({ texte: `${g.rel} parle des hooks de Codex sans qu’on puisse conclure (${g.incertain}) : non prouvé.`, incertain: true })),
+        ...reglages,
         ...(demandes.length ? [{ texte: `Codex ne sait pas demander : ces actions y seront bloquées (${demandes.join(' ; ')}). Pour en faire une, « appliquer » compris, la lancer soi-même dans un terminal.` }] : []),
         ...(depot === null ? [{ texte: 'Codex : ce projet n’est pas un dépôt Git, le contrôle ne marche que si Codex est ouvert à la racine du projet. Après la création d’un dépôt, relancer brouillon.', condition: 'à condition d’être ouvert à la racine du projet' }] : []),
       ];

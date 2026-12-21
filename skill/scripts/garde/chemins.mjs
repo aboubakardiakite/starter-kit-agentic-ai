@@ -1,7 +1,9 @@
-// Où mène un chemin écrit dans une commande, et ce qu'il désigne. Les fichiers ne sont jamais ouverts : seuls leurs noms et leurs liens comptent.
+// Où mène un chemin écrit dans une commande, et ce qu'il désigne. Seuls les noms et les liens comptent : aucun fichier n'est ouvert, sauf les .gitignore.
+import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ETOILE, lettre, suit } from './motifs.mjs';
 
 const WINDOWS = process.platform === 'win32';
 const LIENS_MAX = 20;
@@ -14,7 +16,7 @@ const NOM_SECRET = /^(\.env.*|.+\.(pem|key)|id_(rsa|dsa|ecdsa|ed25519)|serviceAc
 const NOM_MODELE = /^\.env.*(example|sample|template|dist)$/i;
 const CHEMIN_SECRET = /(^|\/)(\.aws\/credentials|\.config\/gcloud(\/.*)?|AppData\/Roaming\/gcloud(\/.*)?|proc\/[^/]+\/environ)$/i;
 
-const barres = (c) => c.replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
+const barres = (c) => { const b = c.replace(/\\/g, '/'); let fin = b.length; while (fin > 1 && b[fin - 1] === '/') fin -= 1; return b.slice(0, fin); };
 
 export function nomSecret(chemin) {
   const c = barres(chemin); const nom = c.slice(c.lastIndexOf('/') + 1);
@@ -92,88 +94,99 @@ export function estTemporaire(racine, abs) {
   return dossiers.some((d) => relatif(d, racine) === null && relatif(d, abs));
 }
 
+// Texte d'un fichier ordinaire et de taille bornée, sinon null. Un lien n'est pas suivi : il peut mener hors du projet, ou à un fichier sans fin.
+export function lireOrdinaire(fichier, max) {
+  try {
+    const etat = fs.lstatSync(fichier);
+    if (!etat.isFile() || etat.size > max) return null;
+    const octets = fs.readFileSync(fichier);
+    return isUtf8(octets) ? octets.toString('utf8') : null;
+  } catch { return null; }
+}
+
+// Racine du dépôt : premier dossier qui contient .git en remontant, null hors dépôt. Git n'est jamais lancé.
+export function racineDepot(dossier) {
+  for (let d = dossier; ; d = path.dirname(d)) {
+    if (existe(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+// Dossiers de la racine du dépôt jusqu'au projet (chemin réel), pour les réglages qu'une IA lit à chaque niveau. Le projet seul hors dépôt.
+export function dossiersDuDepot(racine) {
+  const haut = racineDepot(racine) ?? racine; const dossiers = [racine];
+  while (dossiers[0] !== haut) dossiers.unshift(path.dirname(dossiers[0]));
+  return dossiers;
+}
+
 // Dossier régénérable (dist, node_modules…) qui contient rel, ou null.
 export function dossierRegenerable(rel) {
   const segments = rel.split('/');
   const i = segments.findIndex((s) => REGENERABLES.has(s));
   return i < 0 ? null : segments.slice(0, i + 1).join('/');
 }
+
 // --- .gitignore, lu sans lancer Git ---
+// Seules quelques formes sont reconnues : dist, dist/, /dist, **/dist, packages/a/dist. Tout le reste compte du côté prudent, « non ignoré ».
 
-const GITIGNORE_MAX = 256 * 1024;
-const JOKER = /[*?[\\]/;
+const GITIGNORE_MAX = 256 * 1024; // pour tous les fichiers lus ensemble
 
-// Un joker (ou une barre oblique inverse) qui pourrait viser le dossier visé ou l'un de ses parents : dans le doute, oui.
-function jokerPeutViser(motif, ancetres) {
-  if (/[[\\]/.test(motif)) return true;
-  const re = new RegExp(`^${motif.split(/(\*\*|\*|\?)/).map((m) => (m === '**' ? '.*' : m === '*' ? '[^/]*' : m === '?' ? '[^/]' : m.replace(/[.+^${}()|\\]/g, '\\$&'))).join('')}$`);
-  return ancetres.some((a) => re.test(a) || re.test(a.split('/').at(-1)));
+// Segments d'un motif sans joker ni caractère particulier, ou null.
+function segmentsSimples(motif) {
+  const segments = motif.replace(/\/$/, '').split('/');
+  return segments.every((s) => /^[\w.@-]+$/.test(s)) ? segments : null;
 }
 
-// Que dit ce .gitignore du dossier `cible` (écrit depuis le dossier du fichier) ? 'ignore' seulement si une ligne simple le nomme
-// (dist, dist/, /dist, **/dist, a/b/dist) ; une négation ou un joker qui peut le viser rend la réponse 'incertain'.
-export function lireGitignore(texte, cible) {
-  const ancetres = cible.split('/').map((_, i, t) => t.slice(0, i + 1).join('/'));
-  let ignore = false;
-  for (const brut of texte.split(/\r?\n/)) {
-    const ligne = brut.trimEnd();
-    if (!ligne || ligne.startsWith('#')) continue;
-    const nie = ligne.startsWith('!');
-    const motif = (nie ? ligne.slice(1) : ligne).replace(/\/+$/, '');
-    const profond = motif.startsWith('**/'); // à toute profondeur
-    const litteral = motif.replace(/^\*\*\//, '').replace(/^\//, '');
-    const joker = JOKER.test(litteral);
-    const ancre = !profond && motif.includes('/');
-    const vise = joker ? jokerPeutViser(litteral, ancetres) : ancre ? ancetres.includes(litteral) : ancetres.some((a) => a === litteral || a.endsWith(`/${litteral}`));
-    if (!vise) continue;
-    if (nie || joker) return 'incertain';
-    ignore = true;
+// visee : segments du dossier visé depuis celui du fichier ; tous : ses segments depuis la racine du dépôt, en minuscules.
+// true : une ligne simple le nomme, lui ou un parent ; null : une négation pourrait le reprendre.
+function lireGitignore(texte, visee, tous) {
+  const chemin = `/${visee.join('/')}/`; let ignore = false;
+  for (const brut of texte.split('\n')) {
+    let fin = brut.endsWith('\r') ? brut.length - 1 : brut.length;
+    while (brut[fin - 1] === ' ') fin -= 1;
+    const nie = brut[0] === '!'; const debut = nie ? 1 : 0; const profond = !nie && brut.startsWith('**/');
+    const motif = brut.slice(profond ? 3 : debut + (brut[debut] === '/' ? 1 : 0), fin);
+    const segments = segmentsSimples(motif);
+    if (nie && (!segments || segments.some((s) => tous.has(s.toLowerCase())))) return null;
+    if (nie || !segments) continue;
+    const ancre = !profond && (brut[0] === '/' || segments.length > 1); const nomme = `/${segments.join('/')}/`;
+    ignore ||= ancre ? chemin.startsWith(nomme) : chemin.includes(nomme);
   }
-  return ignore ? 'ignore' : 'non';
+  return ignore;
 }
 
-// Dossier ignoré par les .gitignore du dépôt, de sa racine jusqu'au dossier visé. Hors dépôt, ou au moindre doute (lien, fichier trop gros) : non.
+// Dossier ignoré par les .gitignore du dépôt, de sa racine jusqu'au dossier visé. racine : chemin réel du projet.
+// Limite acceptée : un dossier ignoré où des fichiers ont été ajoutés de force à Git compte comme ignoré.
 export function estIgnore(racine, dossier) {
-  try {
-    let depot = fs.realpathSync(racine);
-    while (!fs.existsSync(path.join(depot, '.git'))) { const haut = path.dirname(depot); if (haut === depot) return false; depot = haut; }
-    const chemin = path.relative(depot, path.join(fs.realpathSync(racine), dossier)).split(path.sep);
-    if (chemin[0] === '..') return false;
-    let ignore = false;
-    for (let i = 0; i < chemin.length; i++) {
-      const dir = path.join(depot, ...chemin.slice(0, i));
-      if (i > 0 && fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === false) return false; // un lien mène ailleurs
-      const f = path.join(dir, '.gitignore'); const etat = fs.lstatSync(f, { throwIfNoEntry: false });
-      if (!etat) continue;
-      if (!etat.isFile() || etat.size > GITIGNORE_MAX) return false;
-      const dit = lireGitignore(fs.readFileSync(f, 'utf8'), chemin.slice(i).join('/'));
-      if (dit === 'incertain') return false;
-      ignore ||= dit === 'ignore';
-    }
-    return ignore;
-  } catch { return false; }
+  const depot = racineDepot(racine);
+  if (depot === null) return false;
+  const segments = path.relative(depot, path.join(racine, dossier)).split(path.sep); const tous = new Set(segments.map((s) => s.toLowerCase()));
+  let ignore = false; let reste = GITIGNORE_MAX;
+  for (let i = 0; i <= segments.length; i += 1) {
+    const dir = path.join(depot, ...segments.slice(0, i));
+    if (i > 0 && existe(dir) && (!etat(dir)?.isDirectory() || existe(path.join(dir, '.git')))) return false; // lien, ou sous-module avec ses propres règles
+    const fichier = path.join(dir, '.gitignore');
+    if (i === segments.length || !existe(fichier)) continue;
+    const texte = lireOrdinaire(fichier, reste);
+    const dit = texte === null || /[\0\uFEFF]/.test(texte) ? null : lireGitignore(texte, segments.slice(i), tous);
+    if (dit === null) return false;
+    ignore ||= dit; reste -= texte.length;
+  }
+  return ignore;
 }
 
 // --- Motifs du shell ---
 
 export const estMotif = (mot) => /[*?[]/.test(mot);
 
-function expression(segment) {
-  let re = '';
-  for (let i = 0; i < segment.length; i += 1) {
-    const c = segment[i]; const fin = c === '[' ? segment.indexOf(']', i + 2) : -1;
-    if (c === '*') { if (!re.endsWith('.*')) re += '.*'; } else if (c === '?') re += '.';
-    else if (fin > 0) { re += `[${segment.slice(i + 1, fin).replace(/^!/, '^').replace(/[\\\][]/g, '\\$&')}]`; i = fin; } else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  try { return new RegExp(`^${re}$`); } catch { return null; }
-}
+// Une classe comme [a-z] vaut n'importe quel caractère : la comprendre ne ferait que retirer des questions.
+const lireMotif = (segment) => segment.match(/\[[^][^\]]*\]|[^]/g).map((m) => (m === '*' ? ETOILE : m === '?' || m.length > 1 ? { passe: () => true } : lettre(m)));
 
 // Un motif qui vise des fichiers cachés est comparé à des noms de secrets, présents ou non.
 export function motifSecret(mot) {
   const nom = mot.split(/[\\/]/).at(-1);
   if (!nom.startsWith('.') || !estMotif(nom) || nom.length > 255 || NOM_MODELE.test(nom)) return false;
-  const re = expression(nom);
-  return Boolean(re && nom.split('*').length <= 5 && ['.env', '.env.local'].some((s) => re.test(s)));
+  return ['.env', '.env.local'].some((s) => suit(lireMotif(nom), s));
 }
 
 // Filtre de recherche (Grep) : contrairement au shell, « * » y couvre aussi les fichiers cachés.
@@ -182,9 +195,7 @@ export const filtreTotal = (filtre) => /^[*\\/]+$/.test(filtre); // équivaut à
 export function filtreSecret(filtre) {
   const nom = filtre.split(/[\\/]/).at(-1);
   if (!estMotif(nom) || filtreTotal(nom)) return false;
-  if (nom.length > 255 || nom.split('*').length > 5) return true; // trop coûteux à comparer : prudence
-  const re = expression(nom);
-  return !re || NOMS_SECRETS.some((s) => re.test(s));
+  return nom.length > 255 || NOMS_SECRETS.some((s) => suit(lireMotif(nom), s));
 }
 
 // Fichiers existants désignés par un motif absolu, ou relatif à depart. budget.lectures limite le nombre de dossiers lus ; à zéro, le résultat est partiel.
@@ -196,13 +207,13 @@ export function developper(motif, budget, depart = null) {
   let trouves = [depart ?? root];
   for (const segment of motif.slice(root.length).split(/[\\/]/).filter(Boolean)) {
     if (!estMotif(segment)) { trouves = trouves.map((d) => path.join(d, segment)); continue; }
-    const re = segment.length <= 255 && segment.split('*').length <= 5 ? expression(segment) : /^/;
+    const jetons = segment.length <= 255 ? lireMotif(segment) : [ETOILE];
     const suivants = [];
     for (const d of trouves) {
       if (budget.lectures <= 0) break;
-      budget.lectures -= 1;
-      let noms; try { noms = fs.readdirSync(d); } catch { continue; }
-      for (const n of noms) if ((n[0] !== '.' || segment[0] === '.') && re?.test(n)) suivants.push(path.join(d, n));
+      let noms = []; try { noms = fs.readdirSync(d); } catch { /* absent ou illisible */ }
+      budget.lectures -= 1 + noms.length * segment.length / 1000;
+      for (const n of noms) if ((n[0] !== '.' || segment[0] === '.') && suit(jetons, n)) suivants.push(path.join(d, n));
     }
     trouves = suivants;
   }

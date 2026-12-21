@@ -1,6 +1,7 @@
 // Analyse un projet sans rien exécuter ni modifier. Les fichiers .env sont repérés par leur nom, jamais lus.
 import fs from 'node:fs';
 import path from 'node:path';
+import { interne } from './fichiers.mjs';
 
 const IGNORES = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', 'coverage', 'venv', '__pycache__', 'Pods', 'out', 'bin', 'obj']);
 const PROFONDEUR = 3;
@@ -84,7 +85,7 @@ function analyserDossier(racine, { rel, fichiers, gradleParent }) {
     }
   }
   if (a('pubspec.yaml')) {
-    const flutter = /^\s+sdk:\s*flutter/m.test(lire(path.join(abs, 'pubspec.yaml')));
+    const flutter = /^[ \t]+sdk:[ \t]*flutter/m.test(lire(path.join(abs, 'pubspec.yaml')));
     const o = flutter ? 'flutter' : 'dart';
     m.langages.push('Dart');
     if (flutter) m.frameworks.push('Flutter');
@@ -140,15 +141,15 @@ export function scanner(racine) {
     modules: modules.map(({ dossier, langages, frameworks, erreur }) => ({ dossier, langages, frameworks, ...(erreur && { erreur }) })),
     commandes,
     ci: [
-      ...(fs.existsSync(wf) ? fs.readdirSync(wf).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`) : []),
+      ...(interne(racine, '.github/workflows') && fs.statSync(wf, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(wf).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`) : []),
       ...['.gitlab-ci.yml', 'Jenkinsfile', 'azure-pipelines.yml'].filter((f) => existe(racine, f)),
     ],
     secrets,
     illisibles,
     indices,
     fichiersIA: ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.claude/agents', '.github/agents', '.codex/agents', '.cursor/rules'].filter((f) => existe(racine, f)).map((f) => {
-      const st = fs.statSync(path.join(racine, f));
-      return st.isFile() ? { chemin: f, ko: Math.round(st.size / 1024), lignes: lire(path.join(racine, f)).split('\n').length } : { chemin: f };
+      const st = interne(racine, f) && fs.statSync(path.join(racine, f)); // un lien qui sort du projet n'est pas lu
+      return st && st.isFile() ? { chemin: f, ko: Math.round(st.size / 1024), lignes: lire(path.join(racine, f)).split('\n').length } : { chemin: f };
     }),
     documentation: ['README.md', 'CONTRIBUTING.md', 'docs'].filter((f) => existe(racine, f)),
   };

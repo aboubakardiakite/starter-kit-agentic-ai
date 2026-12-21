@@ -154,7 +154,7 @@ const PAIRES = {
 };
 // Applique les blocs d'un diff unifié à l'ancien texte (les caractères de contrôle rendus visibles sont remis).
 function appliquerBlocs(avant, diff) {
-  const brut = (t) => t.replace(/[\u2400-\u241f\u2421]/g, (c) => String.fromCharCode(c === '\u2421' ? 0x7f : c.charCodeAt(0) - 0x2400));
+  const brut = (t) => t.replace(/<U\+([0-9A-F]+)>/g, (_, h) => String.fromCodePoint(parseInt(h, 16)));
   const lignes = avant === '' ? [] : avant.match(/[^\n]*\n|[^\n]+$/g);
   const sortie = []; let i = 0; let derniere = null; let dansUnBloc = false;
   for (const l of diff.split('\n')) {
@@ -177,7 +177,7 @@ for (const [nom, [avant, apres]] of Object.entries(PAIRES)) {
     const reference = spawnSync('git', ['--no-pager', 'diff', '--no-index', '--no-color', '--', 'a', 'b'], { cwd: dossier, encoding: 'utf8' }).stdout;
     const mien = diffUnifie(avant, apres, 'a', 'b');
     if (avant === apres) { assert.equal(mien, ''); return; }
-    if (reference) assert.deepEqual(compter(mien), compter(reference.replace(/\r/g, '\u240d')), `\n${mien}\n---\n${reference}`); // git peut ignorer une différence de seul retour chariot selon sa configuration
+    if (reference) assert.deepEqual(compter(mien), compter(reference), `\n${mien}\n---\n${reference}`); // git peut ignorer une différence de seul retour chariot selon sa configuration
     assert.equal(appliquerBlocs(avant, mien), apres, mien);
     assert.match(mien, /^--- a\/a\n\+\+\+ b\/b\n@@ /);
     assert.ok(mien.split('\n').every((l) => !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(l.replace(/\t/g, ''))), 'caractère de contrôle non rendu visible');
@@ -195,7 +195,7 @@ test('diff : trois lignes de contexte, blocs séparés si les zones sont loin', 
 test('diff : une différence de seule fin de ligne ou de dernière ligne sans saut est montrée', async () => {
   const { diffUnifie } = await import('../skill/scripts/diff.mjs');
   assert.notEqual(diffUnifie('a\r\n', 'a\n', 'a', 'b'), '');
-  assert.match(diffUnifie('a\r\n', 'a\n', 'a', 'b'), /-a\u240d/);
+  assert.match(diffUnifie('a\r\n', 'a\n', 'a', 'b'), /-a<U\+000D>/);
   assert.match(diffUnifie('a', 'a\n', 'a', 'b'), /\\ No newline at end of file/);
 });
 
@@ -209,7 +209,7 @@ test('diff : les échappements de terminal du contenu sont rendus visibles', asy
   const { diffUnifie } = await import('../skill/scripts/diff.mjs');
   const d = diffUnifie('a\n', 'a\n\u001b[2Jb\u0007\u009b\n', 'a', 'b');
   assert.doesNotMatch(d, /[\u001b\u0007\u009b]/);
-  assert.match(d, /␛\[2Jb␇/);
+  assert.match(d, /<U\+001B>\[2Jb<U\+0007>/);
 });
 
 test('diff : au-delà de la limite, le milieu est montré retiré puis ajouté, sans rien omettre', async () => {
@@ -218,4 +218,30 @@ test('diff : au-delà de la limite, le milieu est montré retiré puis ajouté, 
   const d = diffUnifie(avant, apres, 'a', 'b', { limite: 10 });
   assert.equal(appliquerBlocs(avant, d), apres);
   assert.ok(compter(d).moins >= 38);
+});
+
+test('diff : 150 000 lignes communes et 1 900 lignes changées, sans plantage et vite', async () => {
+  const { diffUnifie } = await import('../skill/scripts/diff.mjs');
+  const lignes = Array.from({ length: 150_000 }, (_, i) => `ligne ${i}\n`); const debut = performance.now();
+  for (const pas of [150_000, 78]) {
+    const apres = lignes.map((l, i) => (i % pas === 1 ? `changée ${i}\n` : l)).join('');
+    const d = diffUnifie(lignes.join(''), apres, 'a', 'b');
+    if (pas > 1000) assert.equal(d.split('\n').length, 10);
+    assert.equal(appliquerBlocs(lignes.join(''), d), apres);
+  }
+  // Beaucoup de blocs, sous la limite de calcul : les changements sont serrés au milieu de lignes communes.
+  const serres = lignes.slice(); for (let i = 100_000; i < 101_900; i += 10) serres[i] = `changée ${i}\n`;
+  const d = diffUnifie(lignes.join(''), serres.join(''), 'a', 'b');
+  assert.equal(d.split('\n').filter((l) => l.startsWith('@@')).length, 190);
+  assert.equal(appliquerBlocs(lignes.join(''), d), serres.join(''));
+  assert.ok(performance.now() - debut < 5000, `${performance.now() - debut} ms`);
+});
+
+test('texte affiché : les caractères invisibles ou trompeurs sont montrés par leur code, le reste est intact', async () => {
+  const { visible } = await import('../skill/scripts/garde/affichage.mjs');
+  const caches = ['\0', '\r', '\u001b', '\u007f', '\u009b', '\u00ad', '\u200b', '\u200e', '\u202e', '\u2066', '\u2028', '\u2029', '\ufeff', '\ufe0f', '\u180b', '\ue000', '\ud800', '\u3164', '\u{e0041}', '\u{e0100}', '\u{f0000}'];
+  for (const c of caches) assert.equal(visible(`a${c}b`), `a<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>b`);
+  const intact = 'Été, œuvre « ça » — 日本 😀 \t\n';
+  assert.equal(visible(intact), intact);
+  assert.equal(visible(visible('a\u202eb')), 'a<U+202E>b');
 });

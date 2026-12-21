@@ -1,5 +1,6 @@
 // Traduit l'entrée d'un hook en actions à juger, et la décision en réponse, au format de chaque IA.
 // Une entrée qui ne peut pas être comprise lève une erreur : l'appelant refuse alors l'action.
+import { visible } from './affichage.mjs';
 
 const parmi = (noms) => { const s = new Set(noms.split(' ')); return (nom) => s.has(nom); };
 
@@ -117,7 +118,7 @@ export function repondre(ia, decision) {
   if (!Object.hasOwn(REPONSES, decision.niveau)) throw new Error('Niveau inconnu');
   const reponse = {
     permissionDecision: ia === 'codex' ? 'deny' : REPONSES[decision.niveau], // Codex laisse passer « ask »
-    permissionDecisionReason: `${decision.raison} ${consigne(ia, decision)}`,
+    permissionDecisionReason: visible(`${decision.raison} ${consigne(ia, decision)}`),
   };
   return { sortie: JSON.stringify(ia === 'copilot' ? reponse : { hookSpecificOutput: { hookEventName: 'PreToolUse', ...reponse } }), code: 0 };
 }

@@ -1,7 +1,6 @@
 // https://code.claude.com/docs/en/sub-agents, /hooks et /permissions
 import { niveauPour, cheminsBloques } from '../politique.mjs';
-import { lireJson } from '../fichiers.mjs';
-import { GARDE, chaineJs, fusionnerHooks, lancerParNode, poserCle, trouverDansLeDepot, verifierListe, verifierObjet } from './hooks.mjs';
+import { GARDE, chaineJs, coupures, fusionnerHooks, lancerParNode, poserCle, trouverDansLeDepot, verifierListe, verifierObjet } from './hooks.mjs';
 
 const OUTILS = { lecture: 'Read, Grep, Glob', edition: 'Read, Grep, Glob, Edit, Write', complet: 'Read, Grep, Glob, Edit, Write, Bash' };
 const CHEMIN = '.claude/settings.json';
@@ -62,11 +61,7 @@ export default {
       const parListe = (choisir) => Object.fromEntries(LISTES.map((l) => [l, choisir(repartir(existant, contexte, l))]));
       return { avant: parListe(({ actuelles, siennes }) => actuelles.filter((x) => !siennes.includes(x))), apres: parListe(({ ajoutees }) => ajoutees) };
     },
-    // Le fichier personnel peut aussi couper les hooks : un fichier illisible est ignoré ici, Claude Code le signalera lui-même.
-    avertir({ existant, racine }) {
-      const local = (() => { try { return lireJson(racine, LOCAL, null); } catch { return null; } })();
-      return [[CHEMIN, existant], [LOCAL, local]].filter(([, j]) => j?.disableAllHooks === true)
-        .map(([f]) => ({ texte: `${f} contient disableAllHooks : les hooks sont coupés, le contrôle ne tournera pas.`, coupe: true }));
-    },
+    // Le fichier personnel peut aussi couper les hooks.
+    avertir: ({ racine }) => coupures(racine, [CHEMIN, LOCAL], 'Claude Code', { coupe: true, texte: 'les hooks sont coupés, le contrôle ne tournera pas.' }),
   },
 };

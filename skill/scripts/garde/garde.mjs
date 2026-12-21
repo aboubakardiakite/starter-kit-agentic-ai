@@ -1,9 +1,9 @@
 // Appelé par le hook de chaque IA avant une action : node .agentkit/garde/garde.mjs <claude|copilot|codex>, JSON sur l'entrée standard.
 // Aucune sortie : action autorisée. Tout échec rend le code 2, qui refuse l'action, sans montrer l'entrée ni le contenu d'un fichier.
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const POLITIQUE_MAX = 1024 * 1024;
 const RANG = ['autoriser', 'demander', 'bloquer'];
 const racine = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 let etape = 'l’entrée du hook est illisible';
@@ -20,9 +20,10 @@ async function controler() {
   etape = 'les fichiers de .agentkit/garde sont absents ou abîmés';
   const { lireAction, repondre } = await import('./formats.mjs'); // import tardif : un module abîmé doit aussi rendre le code 2
   const { decider } = await import('./regles.mjs');
+  const { lireOrdinaire } = await import('./chemins.mjs');
 
-  etape = '.agentkit/politique.json est absent ou invalide';
-  const politique = JSON.parse(fs.readFileSync(path.join(racine, '.agentkit', 'politique.json'), 'utf8'));
+  etape = '.agentkit/politique.json est absent, invalide, trop gros ou un lien';
+  const politique = JSON.parse(lireOrdinaire(path.join(racine, '.agentkit', 'politique.json'), POLITIQUE_MAX));
   if (typeof politique.familles !== 'object' || !politique.familles || Array.isArray(politique.familles)) throw new Error('Politique invalide');
 
   etape = 'l’action reçue est illisible';

@@ -1,11 +1,39 @@
-// Correspondance des motifs de la politique. Aucun accès disque.
+// Correspondance des motifs de la politique et du shell. Aucun accès disque.
+// Un motif peut venir d'un dépôt cloné : aucune expression régulière n'en est tirée, le temps ne dépasse jamais longueur du motif × longueur du texte.
+
+export const lettre = (l) => ({ passe: (c) => c === l });
+export const ETOILE = { vide: true, reste: () => true };
+const DANS_SEGMENT = { vide: true, reste: (c) => c !== '/' };
+const DOSSIERS = { vide: true, reste: () => true, passe: (c) => c === '/', entame: true }; // rien, ou des dossiers entiers
+const ETOILES = new Map([['**/', DOSSIERS], ['**', ETOILE], ['*', DANS_SEGMENT]]);
+
+/**
+ * @param {object[]} jetons passe(c) : le caractère mène au jeton suivant ; reste(c) : il est couvert par celui-ci ; vide : le jeton peut ne rien couvrir (entame : seulement s'il n'a rien lu)
+ * @param {boolean} contenu vrai si le motif couvre aussi ce qui suit un « / »
+ */
+export function suit(jetons, texte, contenu = false) {
+  const fin = jetons.length; let ici = new Uint8Array(fin + 1); ici[0] = 2; // 2 : jeton atteint, 1 : « **/ » entamé
+  for (let k = 0; ; k += 1) {
+    const c = texte[k]; const apres = new Uint8Array(fin + 1); let vivant = false;
+    for (let i = 0; i < fin; i += 1) {
+      if (!ici[i]) continue;
+      const { vide, reste, passe, entame } = jetons[i];
+      if (vide && ici[i] === 2) ici[i + 1] = 2;
+      if (c === undefined) continue;
+      if (reste?.(c)) { apres[i] = Math.max(apres[i], entame ? 1 : 2); vivant = true; }
+      if (passe?.(c)) { apres[i + 1] = 2; vivant = true; }
+    }
+    if (ici[fin] && (c === undefined || (contenu && c === '/'))) return true;
+    if (!vivant) return false;
+    ici = apres;
+  }
+}
 
 // Motif relatif à la racine : `*` = un segment, `**` = plusieurs. Un dossier couvre son contenu.
 export function correspond(motif, chemin) {
-  const re = motif.replace(/^\.\//, '').replace(/\/$/, '').split(/(\*\*\/|\*\*|\*)/).map((m) => (
-    m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : m.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-  )).join('');
-  return new RegExp(`^${re}(/.*)?$`).test(chemin);
+  const jetons = motif.replace(/^\.\//, '').replace(/\/$/, '').split(/(\*\*\/|\*\*|\*)/)
+    .flatMap((m) => ETOILES.get(m) ?? [...m].map(lettre));
+  return suit(jetons, [...chemin], true);
 }
 
 // Motif sur un texte entier, `*` = n'importe quoi. « npm publish * » couvre aussi « npm publish ».

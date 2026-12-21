@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
-import { developper, dossierRegenerable, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
+import { developper, dossierRegenerable, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lireScript, resoudreDossiers } from './lanceurs.mjs';
@@ -47,6 +47,8 @@ const FICHIERS_MAX = 2000;
 const GIT_MAX = 10; // dossiers dont le .gitignore est lu
 const CARACTERES_MAX = 600_000; // scripts shell lus
 const LECTURES_MAX = 1000; // dossiers lus pour développer les motifs
+const COMPARAISONS_MAX = 200_000_000; // coût des comparaisons aux règles personnelles
+const DEPLACEMENTS_MAX = 500; // cd suivis
 
 // Commande douteuse : un de ces mots suffit pour demander, si la famille est active.
 const MOTS_SENSIBLES = [
@@ -72,10 +74,11 @@ class Juge {
     this.politique = politique; this.ia = ia;
     const absolue = path.resolve(racine);
     this.racine = reel(absolue); this.racines = [...new Set([this.racine, absolue])];
+    this.parents = dossiersDuDepot(this.racine).slice(0, -1); // leurs réglages comptent aussi pour les IA
     this.verdict = { niveau: 'autoriser', famille: null, raison: '' };
     this.secondaire = false; // vrai pendant l'examen depuis un dossier qui n'est pas le principal
     this.scripts = new Set(); this.ecrits = new Set(); this.paquets = new Map(); this.espaces = new Map(); this.fichiers = new Set(); this.regenerables = new Map(); this.liens = new Map();
-    this.appels = 0; this.budget = { lectures: LECTURES_MAX, caracteres: CARACTERES_MAX };
+    this.appels = 0; this.budget = { lectures: LECTURES_MAX, caracteres: CARACTERES_MAX, comparaisons: COMPARAISONS_MAX, deplacements: DEPLACEMENTS_MAX };
   }
 
   // --- Verdict ---
@@ -104,7 +107,16 @@ class Juge {
 
   // --- Fichiers ---
 
-  relatifs(formes) { return [...new Set(this.racines.flatMap((r) => formes.map((f) => relatif(r, f))).filter((r) => r !== null))]; }
+  relatifs(formes, racines = this.racines) { return [...new Set(racines.flatMap((r) => formes.map((f) => relatif(r, f))).filter((r) => r !== null))]; }
+
+  // Règles personnelles qui visent un de ces textes, dans une limite de calcul commune à toute l'action. Au-delà : une question.
+  visees(regles, textes, comparer) {
+    const budget = this.budget;
+    if (budget.comparaisons < 0) return [];
+    const trouvees = (regles ?? []).filter((r) => { const m = r.motif ?? r; return textes.some((t) => (budget.comparaisons -= 50 + m.length * t.length) >= 0 && comparer(m, t)); });
+    if (budget.comparaisons < 0) this.incertain('Trop de règles personnelles à comparer');
+    return trouvees;
+  }
 
   // Appelle action pour chaque dossier courant possible, le principal d'abord. null : dossier inconnu.
   depuisChaque(ctx, action) {
@@ -138,11 +150,9 @@ class Juge {
         const formes = [...new Set([cible, reel(cible, this.liens)])];
         if (!nouveau && formes.some((f) => nomSecret(f) && !(this.estIgnore(f) && !ctx.distant))) secret();
         const rels = this.relatifs(formes);
-        for (const { motif, niveau } of this.politique.chemins ?? []) {
-          const fixe = motif.split('*')[0].replace(/^\.\//, '');
-          if (rels.some((r) => correspond(plier(motif), plier(r)) || (supprime && r && plier(fixe).startsWith(`${plier(r)}/`)))) this.retenir(niveau, null, `Accès à un chemin protégé par la politique du projet (${lisible(motif)}).`);
-        }
-        const protege = (ecrit || supprime) && rels.find((r) => estProtege(r, supprime));
+        const couvre = (m, r) => correspond(plier(m), plier(r)) || (supprime && r && plier(m.split('*')[0].replace(/^\.\//, '')).startsWith(`${plier(r)}/`));
+        for (const { motif, niveau } of this.visees(this.politique.chemins, rels, couvre)) this.retenir(niveau, null, `Accès à un chemin protégé par la politique du projet (${lisible(motif)}).`);
+        const protege = (ecrit || supprime) && [...rels, ...this.relatifs(formes, this.parents)].find((r) => estProtege(r, supprime));
         if (protege) this.signaler('protection', `modification de ${lisible(protege)}`);
       }
     });
@@ -163,7 +173,7 @@ class Juge {
     this.depuisChaque(ctx, (d) => { const abs = resoudre(mot, d); if (abs !== null) this.ecrits.add(reel(abs, this.liens)); });
   }
 
-  estIgnore(abs) { return this.relatifs([abs]).some((r) => (this.politique.secretsIgnores ?? []).some((s) => correspond(plier(s), plier(r)))); }
+  estIgnore(abs) { return this.visees(this.politique.secretsIgnores, this.relatifs([abs]), (s, r) => correspond(plier(s), plier(r))).length > 0; }
 
   regenerable(rel) {
     const dossier = dossierRegenerable(rel);
@@ -266,18 +276,17 @@ class Juge {
   }
 
   jugerMotifs(nom, args) {
-    const regles = this.politique.commandes ?? [];
-    if (!regles.length) return;
+    if (!this.politique.commandes?.length) return;
     const textes = [[nom, ...args].join(' ')];
     if (nom === 'git') { const { sous, reste } = lireGit(args); textes.push(['git', sous, ...reste].join(' ')); }
-    for (const { motif, niveau } of regles) {
-      const m = motif.trim().replace(/^\S+/, (x) => x.toLowerCase());
-      if (textes.some((t) => correspondTexte(m, t))) this.retenir(niveau, null, `Commande visée par la politique du projet (${lisible(motif)}).`);
-    }
+    this.motifs ??= this.politique.commandes.map((r) => ({ ...r, motif: r.motif.trim().replace(/^\S+/, (x) => x.toLowerCase()) }));
+    for (const { motif, niveau } of this.visees(this.motifs, textes, correspondTexte)) this.retenir(niveau, null, `Commande visée par la politique du projet (${lisible(motif)}).`);
   }
 
   // Les parenthèses et les conditions ne sont pas suivies : l'ancien dossier reste possible.
   deplacer(nom, args, ctx) {
+    this.budget.deplacements -= 1;
+    if (this.budget.deplacements < 0) { ctx.inconnu = true; return; }
     const mots = args.filter((a) => !/^-./.test(a) && !(nom !== 'pushd' && args.length > 1 && /^\/d$/i.test(a)) && !/^\+\d+$/.test(a));
     const cible = mots[0] ?? (nom === 'cd' ? '~' : '-');
     if (cible === '-') {

@@ -2,6 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Erreur } from '../erreur.mjs';
+import { lireJson } from '../fichiers.mjs';
+import { racineDepot } from '../garde/chemins.mjs';
 
 export const GARDE = '.agentkit/garde/garde.mjs';
 export const DOSSIER_GARDE = path.posix.dirname(GARDE);
@@ -58,21 +60,15 @@ export const trouverDansLeDepot = (depot) => {
   return depot === null ? `f=p.resolve('.',${rel});` : `let d=p.resolve('.');while(require('fs').existsSync(p.join(d,'.git'))===false){if(p.dirname(d)===d)non();d=p.dirname(d)}f=p.join(d,${rel});`;
 };
 
-// Dossiers de la racine du dépôt jusqu'au projet (le projet seul hors dépôt), pour les réglages qu'une IA lit à chaque niveau.
-export function dossiersDepuisLaRacine(racine) {
-  const dossiers = [];
-  for (let d = fs.realpathSync(racine); ; d = path.dirname(d)) {
-    dossiers.unshift(d);
-    if (fs.existsSync(path.join(d, '.git'))) return dossiers;
-    if (path.dirname(d) === d) return [dossiers.at(-1)];
-  }
-}
-
 // Position du projet dans son dépôt Git : '' à la racine, 'dossier/' dans un sous-dossier, null sans dépôt.
 export function dansDepot(racine) {
-  const reelle = fs.realpathSync(racine);
-  for (let d = reelle; ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.git'))) { const r = path.relative(d, reelle).split(path.sep).join('/'); return r && `${r}/`; }
-    if (path.dirname(d) === d) return null;
-  }
+  const reelle = fs.realpathSync(racine); const depot = racineDepot(reelle);
+  return depot && path.relative(depot, reelle).split(path.sep).map((s) => s && `${s}/`).join('');
 }
+
+// Ce que des fichiers de réglages disent de disableAllHooks pour cette IA. siCoupe : ce qu'il faut en conclure quand il vaut true.
+export const coupures = (racine, fichiers, nom, siCoupe) => fichiers.flatMap((f) => {
+  let valeur; try { valeur = lireJson(racine, f, null)?.disableAllHooks ?? false; } catch { /* illisible */ }
+  if (valeur === false) return [];
+  return valeur === true ? [{ ...siCoupe, texte: `${f} contient disableAllHooks : ${siCoupe.texte}` }] : [{ incertain: true, texte: `${f} est illisible ou contient un disableAllHooks inattendu : les hooks de ${nom} sont peut-être coupés, non prouvé.` }];
+});

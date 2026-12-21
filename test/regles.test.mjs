@@ -438,7 +438,7 @@ test('gitignore : lignes simples qui ignorent dist', () => {
 });
 
 test('gitignore : un joker, une négation ou une ligne ancrée ailleurs donne « non ignoré »', () => {
-  for (const l of ['', 'dis*\n', '*\n', 'd?st\n', '[d]ist\n', 'dist\n!dist\n', '!dist\n', 'dist\n!dist/\n', '/src/dist\n', 'other\n', 'dist\n!d*\n', 'dist\n\\!dist\n']) {
+  for (const l of ['', 'dis*\n', '*\n', 'd?st\n', '[d]ist\n', 'dist\n!dist\n', '!dist\n', 'dist\n!dist/\n', '/src/dist\n', 'other\n', 'dist\n!d*\n', '\ufeffdist\n', 'dist\n\ufeff!dist\n', 'dist\n\0!dist\n', 'dist\t\n', 'dist\u00a0\n', 'dist\r\r\n', '**//dist\n', 'dist//\n', './dist\n', '\\dist\n', 'dist\n!DIST\n', 'dist\n!dist\t\n']) {
     assert.equal(ignore(l), 'demander', JSON.stringify(l));
   }
   assert.equal(ignore('/dist\n', 'rm -rf a/dist', { 'a/x': '' }), 'demander');
@@ -462,10 +462,106 @@ test('gitignore : lien symbolique, dossier lié ou fichier énorme → non ignor
   assert.equal(juger('rm -rf dist', { r: gros }).niveau, 'demander');
 });
 
+test('gitignore : une négation simple sans rapport ne gêne pas, une négation avec un joker oui', () => {
+  assert.equal(ignore('dist\n!.env.example\n!/src/a.js\n'), 'autoriser');
+  assert.equal(ignore('dist\n\\!dist\n'), 'autoriser', 'une barre inverse devant « ! » n’est pas une négation');
+  for (const [l, c, plus] of [
+    ['dist\n!packages/**/dist\n', 'rm -rf packages/dist', { 'packages/x': '' }], ['dist\n!**/lib/**\n', 'rm -rf x/lib/dist', { 'x/lib/y': '' }], ['dist\n!packages\n', 'rm -rf packages/a/dist', { 'packages/a/x': '' }], ['dist\n!*.exemple\n', 'rm -rf dist', {}],
+  ]) assert.equal(ignore(l, c, plus), 'demander', JSON.stringify(l));
+});
+
+test('gitignore : un sous-module, un dossier lié ou de l’UTF-8 invalide donne « non ignoré »', { skip: process.platform === 'win32' }, () => {
+  const r = projet({ '.gitignore': 'dist/\n', 'lib/dist/a.js': '', 'packages/a/x': '' });
+  assert.equal(juger('rm -rf lib/dist', { r }).niveau, 'autoriser');
+  spawnSync('git', ['init', '-q', path.join(r, 'lib')]);
+  assert.equal(juger('rm -rf lib/dist', { r }).niveau, 'demander');
+  fs.symlinkSync('../../src', path.join(r, 'packages/a/dist')); // pour Git, « dist/ » ne vise pas un lien
+  assert.equal(juger('rm -rf packages/a/dist', { r }).niveau, 'demander');
+  fs.writeFileSync(path.join(r, '.gitignore'), Buffer.from('dist\n# \xe9t\xe9\n', 'latin1'));
+  assert.equal(juger('rm -rf dist', { r }).niveau, 'demander');
+});
+
+// Le vrai Git sert de référence : le kit peut dire « non ignoré » à tort, jamais l'inverse.
+test('gitignore : jamais « ignoré » quand Git dit le contraire (3 000 cas, graine fixe)', async () => {
+  const { estIgnore } = await import('../skill/scripts/garde/chemins.mjs');
+  let graine = 20261221;
+  const tirer = (liste) => { graine = (graine + 0x6d2b79f5) | 0; let t = Math.imul(graine ^ (graine >>> 15), 1 | graine); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return liste[((t ^ (t >>> 14)) >>> 0) % liste.length]; };
+  const noms = ['dist', 'dist', 'dist', 'packages', 'a', 'lib', 'x']; const pieges = ['Dist', '*', '**', 'd*', 'd?st', '[d]ist', '\\dist', '.env.example', 'dist\t', 'dist\u00a0', '\ufeffdist', '', '.', 'é'];
+  const segment = () => tirer([...noms, ...noms, tirer(pieges)]);
+  const motif = () => `${tirer(['', '', '', '/', '**/', '**//'])}${Array.from({ length: tirer([1, 1, 1, 2, 3]) }, segment).join('/')}${tirer(['', '', '/', '//', ' ', '\\ ', '/*', '/**'])}`;
+  const ligne = () => `${tirer(['', '', '', '!', '!', ' !', '\\!', '#'])}${motif()}${tirer(['\n', '\n', '\r\n', '\r\r\n'])}`;
+  const fichier = () => `${tirer(['', '', '', '', '\ufeff', '\0'])}${tirer(['dist\n', 'dist/\n', '**/dist\n', '/packages\n', ''])}${Array.from({ length: tirer([0, 1, 1, 2, 3]) }, ligne).join('')}`;
+  const r = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ignore-'))); spawnSync('git', ['init', '-q', r]);
+  const cas = Array.from({ length: 3000 }, (_, i) => {
+    const cible = `c${i}/${tirer(['dist', 'packages/dist', 'packages/a/dist', 'x/lib/dist'])}`; fs.mkdirSync(path.join(r, cible), { recursive: true });
+    const textes = [fichier(), tirer([null, null, fichier()])];
+    fs.writeFileSync(path.join(r, `c${i}/.gitignore`), textes[0]);
+    if (textes[1] !== null) fs.writeFileSync(path.join(r, `c${i}`, cible.split('/')[1] === 'dist' ? '' : cible.split('/')[1], '.gitignore'), textes[1]);
+    return { cible, textes };
+  });
+  const git = spawnSync('git', ['-c', 'core.excludesFile=', 'check-ignore', '-z', '--stdin'], { cwd: r, encoding: 'utf8', input: cas.map((c) => c.cible).join('\0'), maxBuffer: 1e8 });
+  const ignores = new Set(git.stdout.split('\0')); let oui = 0; let non = 0;
+  for (const { cible, textes } of cas) {
+    if (!ignores.has(cible)) non += 1;
+    if (estIgnore(r, cible)) { oui += 1; assert.ok(ignores.has(cible), `${cible} ${JSON.stringify(textes)}`); }
+  }
+  assert.ok(oui > 500 && non > 500, `${oui} ignorés selon le kit, ${non} non ignorés selon Git`);
+});
+
 test('gitignore : Git n’est pas lancé', { skip: process.platform === 'win32' }, () => {
   const dossier = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-git-')); const temoin = path.join(dossier, 'lance');
   fs.writeFileSync(path.join(dossier, 'git'), `#!/bin/sh\n: > '${temoin}'\nexit 1\n`, { mode: 0o755 });
   const avant = process.env.PATH; process.env.PATH = `${dossier}${path.delimiter}${avant}`;
   try { assert.equal(juger('rm -rf dist').niveau, 'autoriser'); } finally { process.env.PATH = avant; }
   assert.equal(fs.existsSync(temoin), false);
+});
+
+// --- Le contrôle a 10 s, et deux IA laissent passer l'action après ce délai : chaque lecture d'un contenu du projet est bornée ---
+
+const longueur = 250_000; const remplir = (m, n = longueur) => m.repeat(Math.ceil(n / m.length)).slice(0, n);
+const vite = (nom, commande, fichiers, { p, attendu = 'demander', preparer = () => {} } = {}) => test(`temps borné : ${nom}`, { skip: process.platform === 'win32' && nom.includes('lien') }, () => {
+  const r = projet(fichiers); preparer(r);
+  const debut = performance.now(); const d = juger(commande, { r, p }); const ms = performance.now() - debut;
+  assert.ok(ms < 4000, `${ms} ms`);
+  if (attendu) assert.equal(d.niveau, attendu, JSON.stringify(d));
+});
+vite('.gitignore, étoiles', 'rm -rf dist', { '.gitignore': `dist\n!${'**'.repeat(24)}x\n` });
+vite('.gitignore, étoiles sans négation', 'rm -rf dist', { '.gitignore': `${'**'.repeat(40)}x\n` });
+vite('.gitignore, espaces', 'rm -rf dist', { '.gitignore': `dist${remplir(' ')}x\n` });
+vite('.gitignore, segments', 'rm -rf a/a/a/a/a/dist', { '.gitignore': `${remplir('a/')}\n` });
+vite('package.json, lien vers un fichier sans fin', 'npm run build', {}, { preparer: (r) => { fs.rmSync(path.join(r, 'package.json')); fs.symlinkSync('/dev/zero', path.join(r, 'package.json')); } });
+vite('package.json trop gros', 'npm run build', { 'package.json': JSON.stringify({ scripts: { build: 'ls' }, x: remplir('x', 2_000_000) }) });
+vite('package.json, scripts nombreux', 'npm run a', { 'package.json': JSON.stringify({ scripts: Object.fromEntries([['a', Array.from({ length: 9000 }, (_, i) => `npm run b${i}`).join(';')], ...Array.from({ length: 40_000 }, (_, i) => [`b${i}`, 'ls'])]) }) }, { attendu: 'autoriser' });
+vite('package.json, espaces de travail nombreux', 'npm run a --workspaces', { 'package.json': JSON.stringify({ scripts: { a: 'ls' }, workspaces: Array.from({ length: 60_000 }, (_, i) => `p${i}`) }) });
+vite('pnpm-workspace.yaml, lignes vides', 'pnpm -r run a', { 'package.json': '{"scripts":{"a":"ls"}}', 'pnpm-workspace.yaml': '\n'.repeat(250_000) }, { attendu: 'autoriser' });
+vite('pnpm-workspace.yaml illisible', 'pnpm -r run a', { 'package.json': '{"scripts":{"a":"ls"}}', 'pnpm-workspace.yaml': '\n'.repeat(3_000_000) });
+for (const m of ['for ', 'X[', 'read ']) vite(`script shell, affectation puis « ${m} »`, 'bash x.sh', { 'x.sh': `X=/a\n${remplir(m)}` }, { attendu: null });
+vite('noms de fichiers et motif du shell', 'cat n/*a*a*a*b', Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`n/${'a'.repeat(245)}${i}`, ''])), { attendu: 'autoriser' });
+vite('politique, étoiles', `cat ${'a'.repeat(200)}`, {}, { p: politique({ chemins: [{ motif: `${'**a'.repeat(40)}b`, niveau: 'bloquer' }] }), attendu: 'autoriser' });
+vite('politique, règles nombreuses', 'bash x.sh', { 'x.sh': remplir('a b c\n') }, { p: politique({ commandes: Array.from({ length: 20_000 }, (_, i) => ({ motif: `a*b*c${i}`, niveau: 'bloquer' })) }) });
+
+test('motifs de la politique : même réponse que l’expression régulière qu’ils décrivent', async () => {
+  const { correspond } = await import('../skill/scripts/garde/motifs.mjs');
+  const reference = (motif, chemin) => new RegExp(`^${motif.split(/(\*\*\/|\*\*|\*)/).map((m) => (m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : m.replace(/[.]/g, '\\.'))).join('')}(/.*)?$`).test(chemin);
+  let g = 7; const tirer = (l) => { g = (Math.imul(g, 1103515245) + 12345) & 0x7fffffff; return l[(g >> 8) % l.length]; };
+  let oui = 0;
+  for (let i = 0; i < 20_000; i += 1) {
+    const motif = Array.from({ length: tirer([1, 2, 3, 4, 5]) }, () => tirer(['a', 'b', '/', '.', '*', '**', '**/'])).join('').replace(/^(\.\/)+|\/+$/g, '') || 'a';
+    const chemin = Array.from({ length: tirer([1, 2, 3, 4, 5, 6]) }, () => tirer(['a', 'b', '/', '.'])).join('');
+    const attendu = reference(motif, chemin); oui += attendu;
+    assert.equal(correspond(motif, chemin), attendu, `${motif} ${chemin}`);
+  }
+  assert.ok(oui > 2000, String(oui));
+  assert.equal(correspond('prive', 'prive/a\nb'), true, 'un saut de ligne dans un nom ne cache pas le fichier');
+});
+
+test('réglages protégés aussi dans les dossiers parents, jusqu’à la racine du dépôt', () => {
+  const depot = projet({ 'app/package.json': '{}' }); const r = path.join(depot, 'app/web'); fs.mkdirSync(r);
+  tous('demander', 'protection', [
+    { type: 'ecrire', chemin: '../.codex/config.toml', litteral: true }, { type: 'ecrire', chemin: path.join(depot, '.codex/config.toml'), litteral: true }, { type: 'ecrire', chemin: path.join(depot, '.claude/settings.json'), litteral: true },
+    'echo x > ../../.codex/config.toml', 'cp a ../.codex/hooks.json', 'mv ../.codex ../b', 'echo x > .codex/config.toml',
+  ], { r });
+  tous('autoriser', undefined, [{ type: 'ecrire', chemin: '../../../.codex/config.toml', litteral: true }, { type: 'ecrire', chemin: '../src/a.js', litteral: true }, 'cat ../.codex/config.toml'], { r });
+  const seul = projet({}, false); const sous = path.join(seul, 'app'); fs.mkdirSync(sous);
+  tous('autoriser', undefined, [{ type: 'ecrire', chemin: '../.codex/config.toml', litteral: true }], { r: sous });
 });

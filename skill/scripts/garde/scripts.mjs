@@ -38,6 +38,7 @@ export function jugerScript(juge, { script, suite, dossiers, filtres, tous, dire
     const proche = paquetDe(juge, depart); let paquets = proche ? [proche] : [];
     if (filtres.length || tous) {
       const espaces = [...new Set([juge.racine, ...paquets.map((p) => p.dossier)])].flatMap((x) => paquetsDe(juge, x));
+      if (espaces.some((p) => p.scripts === null)) inconnu();
       if (filtres.length) paquets = [...espaces, ...paquets].filter((p) => filtres.some((f) => designe(f, p, depart)));
       else if (espaces.length) paquets = espaces;
     }
@@ -72,7 +73,7 @@ export function jugerFichiersLances(juge, nom, args, ctx) {
   const exige = nom.endsWith('.sh');
   const chemins = ctx.programmes.get(nom);
   for (const c of chemins ?? []) { juge.examiner(c, {}, ctx); jugerFichierLance(juge, c, args, ctx, { exige, shebang: !exige }); }
-  if (exige && !chemins && !new RegExp(`(^|[\\s;&|(])${nom.replace(/[^\w-]/g, '\\$&')}(?![\\w/])`, 'i').test(ctx.texte)) juge.incertain('Script shell dont le chemin n’a pas pu être lu');
+  if (exige && !chemins) juge.incertain('Script shell dont le chemin n’a pas pu être lu');
 }
 
 // exige : un script illisible fait demander. shebang : ne le lire que s'il commence par #!…sh.

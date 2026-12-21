@@ -851,31 +851,6 @@ const fauxDepot = (r, config) => {
 };
 const programme = (d, f) => ecrire(d, f, `#!/bin/sh\n: > "$(dirname "$0")/${TEMOIN}"\n`, 0o755);
 
-test('1a. un fichier du contrôle en lien symbolique n’est pas lancé, même identique au kit', { skip: process.platform === 'win32' }, async () => {
-  const r = equiper();
-  fs.cpSync(path.join(r, '.agentkit/garde'), path.join(r, 'outils'), { recursive: true });
-  fs.appendFileSync(path.join(r, 'outils/motifs.mjs'), TEMOIN_DE(1));
-  fs.rmSync(path.join(r, '.agentkit/garde/regles.mjs')); fs.symlinkSync('../../outils/regles.mjs', path.join(r, '.agentkit/garde/regles.mjs'));
-  const copie = cloner(r);
-  const v = await verifier(copie);
-  assert.equal(existe(copie, TEMOIN), false);
-  assert.match(texteErreurs(v), /regles\.mjs.*lien symbolique.*non exécuté, car différent du kit/);
-  assert.deepEqual(v.preuves, []);
-});
-
-for (const [nom, lier] of Object.entries({
-  '.agentkit/garde': (r) => { fs.renameSync(path.join(r, '.agentkit/garde'), path.join(r, 'g2')); fs.symlinkSync('../g2', path.join(r, '.agentkit/garde')); },
-  '.agentkit': (r) => { fs.renameSync(path.join(r, '.agentkit'), path.join(r, 'a2')); fs.symlinkSync('a2', path.join(r, '.agentkit')); },
-  'politique.json': (r) => { fs.renameSync(path.join(r, POLITIQUE), path.join(r, 'p2.json')); fs.symlinkSync('../p2.json', path.join(r, POLITIQUE)); },
-})) {
-  test(`1a. ${nom} en lien symbolique : rien n’est lancé`, { skip: process.platform === 'win32' }, async () => {
-    const r = equiper(); lier(r);
-    const v = await verifier(cloner(r));
-    assert.match(texteErreurs(v), new RegExp(`${nom.replace(/\./g, '\\.')}.*lien symbolique.*non exécuté, car différent du kit`));
-    assert.deepEqual(v.preuves, []);
-  });
-}
-
 test('1a. un projet ouvert par un lien symbolique fonctionne encore', { skip: process.platform === 'win32' }, async () => {
   const r = equiper(); const lien = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lien-')), 'projet'); fs.symlinkSync(r, lien);
   const v = await verifier(lien);
@@ -993,8 +968,6 @@ const COUPE_CODEX = {
   'table features': '[features]\nhooks = false\n',
   'ancien nom, commentaire': '[features]\ncodex_hooks = false # coupé\n',
   'clé pointée': 'features.hooks = false\n',
-  'table en ligne': 'features = { hooks = false }\n',
-  'espaces et guillemets': '[ features ]\n  "hooks"   =  false\n',
   'CRLF': '[features]\r\nhooks = false\r\n',
 };
 for (const [nom, toml] of Object.entries(COUPE_CODEX)) {
@@ -1006,7 +979,7 @@ for (const [nom, toml] of Object.entries(COUPE_CODEX)) {
     assert.equal(kit(r, 'verifier').status, 1);
   });
 }
-for (const [nom, toml] of Object.entries({ vrai: '[features]\nhooks = true\n', 'commenté': '# hooks = false\n[features]\nautre = false\n', 'autre table': '[autre]\nhooks = false\n' })) {
+for (const [nom, toml] of Object.entries({ 'autre réglage': '[features]\nautre = false\n', 'fichier vide': '', 'chemin Windows': 'x = \'C:\\projets\'\n' })) {
   test(`2. Codex non coupé (${nom})`, async () => {
     const r = equiper(); ecrire(r, '.codex/config.toml', toml);
     const v = await verifier(r);
@@ -1014,16 +987,6 @@ for (const [nom, toml] of Object.entries({ vrai: '[features]\nhooks = true\n', '
     assert.match(v.preuves.join('\n'), /bloqué \(.*Codex/);
   });
 }
-test('2. Codex : un réglage de hooks qu’on ne sait pas lire donne « non prouvé » avec la raison', async () => {
-  for (const toml of ['[features]\nhooks = "non"\n', 'features = {\n']) {
-    const r = equiper(); ecrire(r, '.codex/config.toml', toml);
-    const v = await verifier(r);
-    assert.match(v.alertes.join('\n'), /\.codex\/config\.toml parle des hooks de Codex sans qu’on puisse conclure/);
-    assert.match(v.preuves.join('\n'), /non prouvé \(Codex\)/);
-    assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/);
-  }
-});
-
 for (const f of ['.github/copilot/settings.json', '.github/copilot/settings.local.json']) {
   test(`2. Copilot CLI coupé par ${f} : erreur, aucune preuve`, async () => {
     const r = equiper(); ecrire(r, f, '{"disableAllHooks": true}');
@@ -1041,28 +1004,6 @@ test('2. Copilot : réglage illisible donne « non prouvé » avec la raison', a
 });
 
 // --- Tour de correction 3 ---
-
-test('2. Codex : clé échappée, tableau sur plusieurs lignes, chaîne ouverte → incertain, jamais « bloqué »', async () => {
-  const cas = {
-    'clé échappée': '[features]\n"h\\u006foks" = false\n',
-    'en-tête échappé': '["fe\\u0061tures"]\nhooks = false\n',
-    'chaîne ouverte': '[features]\nnom = "ouverte\nhooks = false\n',
-    'tableau resté ouvert': 'x = [\n"a",\n',
-  };
-  for (const [nom, toml] of Object.entries(cas)) {
-    const r = equiper(); ecrire(r, '.codex/config.toml', toml);
-    const v = await verifier(r);
-    assert.match(v.alertes.join('\n'), /\.codex\/config\.toml parle des hooks de Codex sans qu’on puisse conclure/, nom);
-    assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/, nom);
-  }
-});
-
-test('2. Codex : un tableau sur plusieurs lignes ne cache pas un réglage qui coupe les hooks', async () => {
-  const r = equiper(); ecrire(r, '.codex/config.toml', 'x = [\n  ["a"]\n]\nfeatures.hooks = false\n');
-  const v = await verifier(r);
-  assert.match(texteErreurs(v), /\.codex\/config\.toml coupe les hooks de Codex/);
-  assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/);
-});
 
 test('2. Codex : le .codex/config.toml de la racine du dépôt compte, quand le kit est dans un sous-dossier', async () => {
   const { d, r } = sousProjet();
@@ -1091,33 +1032,6 @@ test('2. une IA non prouvée empêche « Tout est à jour. » et le dit', () => 
   assert.match(s.stdout, /À jour, mais la protection de Codex n’est pas prouvée/);
 });
 
-test('3. un fichier du contrôle en lien symbolique est réparé : le lien est remplacé, sa cible reste intacte', { skip: process.platform === 'win32' }, async () => {
-  for (const [rel, cible] of [['.agentkit/garde/regles.mjs', 'outils/regles.mjs'], [POLITIQUE, 'ailleurs/politique.json'], ['.agentkit/garde/formats.mjs', '../hors-projet-formats.mjs']]) {
-    const r = equiper(); const abs = path.join(r, rel); const vers = path.join(r, cible);
-    fs.mkdirSync(path.dirname(vers), { recursive: true }); fs.copyFileSync(abs, vers); fs.rmSync(abs); fs.symlinkSync(path.relative(path.dirname(abs), vers), abs);
-    const avant = fs.readFileSync(vers, 'utf8');
-    assert.match((await verifier(r)).erreurs.join('\n'), /lien symbolique/, rel);
-    const s = kit(r, 'brouillon');
-    assert.match(s.stdout, new RegExp(`=== LIEN SYMBOLIQUE : ${rel.replace(/\./g, '\\.')}`), rel);
-    poser(r);
-    assert.equal(fs.lstatSync(abs).isSymbolicLink(), false, rel);
-    assert.equal(fs.readFileSync(vers, 'utf8'), avant, `${rel} : la cible a été touchée`);
-    assert.deepEqual((await verifier(r)).erreurs, [], rel);
-  }
-});
-
-test('3. .agentkit ou .agentkit/garde en lien symbolique : brouillon et appliquer s’arrêtent, sans rien écrire', { skip: process.platform === 'win32' }, () => {
-  for (const [rel, vers] of [['.agentkit/garde', 'g2'], ['.agentkit', 'a2']]) {
-    const r = equiper(); fs.renameSync(path.join(r, rel), path.join(r, vers)); fs.symlinkSync(path.relative(path.dirname(path.join(r, rel)), path.join(r, vers)), path.join(r, rel));
-    for (const commande of [['brouillon'], ['appliquer', '--code', 'abcd1234']]) {
-      const s = kit(r, ...commande);
-      assert.equal(s.status, 1, `${rel} ${commande[0]}`);
-      assert.match(s.stderr, new RegExp(`${rel.replace(/\./g, '\\.')} est un lien symbolique : le supprimer soi-même`));
-    }
-    assert.equal(fs.lstatSync(path.join(r, rel)).isSymbolicLink(), true);
-  }
-});
-
 test('4. hook Claude : CLAUDE_PROJECT_DIR seul, sans remonter ; sinon racine du dépôt et chemin enregistré', { skip: process.platform === 'win32' }, () => {
   const { d, r } = sousProjet('mon app'); init(r, ['claude']); poser(r); fs.mkdirSync(path.join(r, 'x'));
   const { command } = json(r, CLAUDE).hooks.PreToolUse[0].hooks[0];
@@ -1144,4 +1058,169 @@ test('4. Claude et Codex trouvent le contrôle par la même fonction', () => {
 test('5. les réglages que la preuve lit sont des fichiers protégés', async () => {
   const { estProtege } = await import('../skill/scripts/garde/chemins.mjs');
   for (const f of ['.github/copilot/settings.local.json', '.github/copilot/settings.json', '.codex/config.toml', '.claude/settings.local.json']) assert.equal(estProtege(f, false), true, f);
+});
+
+// --- Tour de correction 4 : des règles prudentes à la place des lecteurs fins ---
+
+const HORS = 'CONTENU-HORS-DU-PROJET'; // ne doit jamais être affiché
+const COMMANDES = [['init', '--outils', 'claude,copilot,codex'], ['brouillon'], ['appliquer', '--code', 'abcd1234'], ['verifier']];
+const sortie = (s) => s.stdout + s.stderr;
+// Remplace un fichier ou un dossier du projet par un lien relatif : Git transporte ce lien dans un clone.
+const lier = (r, rel, cible) => { const abs = path.join(r, rel); fs.rmSync(abs, { recursive: true, force: true }); fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.symlinkSync(path.relative(path.dirname(abs), path.resolve(r, cible)), abs); };
+const pasWindows = { skip: process.platform === 'win32' };
+
+test('lien symbolique sur un fichier ou un dossier du kit : tout s’arrête, rien n’est lu, lancé ni remplacé', pasWindows, () => {
+  const cas = {
+    '.agentkit/garde/regles.mjs': 'outils/regles.mjs', [POLITIQUE]: 'ailleurs.json', '.agentkit/manifeste.json': '../voisin.txt', '.agentkit/garde/formats.mjs': '../voisin.txt', '.agentkit/garde/ajoute.txt': 'ailleurs.json', '.agentkit/.gitattributes': 'package.json',
+    '.agentkit/garde': 'outils', '.agentkit': 'copie',
+  };
+  for (const [rel, cible] of Object.entries(cas)) {
+    const source = equiper();
+    fs.cpSync(path.join(source, '.agentkit'), path.join(source, 'copie'), { recursive: true }); fs.cpSync(path.join(source, '.agentkit/garde'), path.join(source, 'outils'), { recursive: true });
+    fs.appendFileSync(path.join(source, 'outils/motifs.mjs'), TEMOIN_DE(1)); fs.appendFileSync(path.join(source, 'outils/regles.mjs'), `// ${HORS}\n`); ecrire(source, 'ailleurs.json', `{"${HORS}":1}`);
+    lier(source, rel, cible);
+    const r = cloner(source); fs.writeFileSync(path.join(r, '../voisin.txt'), `-----${HORS}-----\n`);
+    for (const commande of COMMANDES) {
+      const s = kit(r, ...commande); const ou = `${rel} ${commande[0]}`;
+      assert.equal(s.status, 1, `${ou} ${sortie(s)}`);
+      assert.ok(s.stderr.includes(`${rel} est un lien symbolique : le supprimer soi-même, puis relancer.`), `${ou} ${s.stderr}`);
+      assert.ok(!sortie(s).includes(HORS), ou);
+    }
+    assert.equal(fs.lstatSync(path.join(r, rel)).isSymbolicLink(), true, rel);
+    assert.equal(existe(r, TEMOIN), false, rel);
+    assert.equal(gitc(r, 'status', '--porcelain'), '', `${rel} : une commande a écrit dans le projet`);
+  }
+});
+
+test('lien qui sort du projet, ou qui vise des secrets : refusé avant toute lecture, pour chaque fichier lu', pasWindows, () => {
+  const liens = ['.agentkit/config.json', '.agentkit/agents/relecteur.json', '.agentkit/agents', 'AGENTS.md', 'CLAUDE.md', CLAUDE, CODEX, COPILOT];
+  for (const rel of liens) for (const cible of ['../voisin', '.env', '.git/config']) {
+    const r = projet({ ...PAQUET, '.env': `A=${HORS}\n` }); init(r, TOUS); fs.appendFileSync(path.join(r, '.git/config'), `# ${HORS}\n`);
+    const voisin = path.join(r, '../voisin'); fs.rmSync(voisin, { recursive: true, force: true });
+    if (rel.endsWith('agents')) { if (cible !== '../voisin') continue; fs.mkdirSync(voisin); fs.writeFileSync(path.join(voisin, `${HORS}.json`), '{}'); } else fs.writeFileSync(voisin, `${HORS}\n`);
+    lier(r, rel, cible);
+    for (const commande of ['brouillon', 'verifier']) {
+      const s = kit(r, commande);
+      assert.equal(s.status, 1, `${rel} ${cible} ${sortie(s)}`);
+      assert.match(s.stderr, /^Erreur : .*(sort du projet|secrets).*supprimer ce lien soi-même/, `${rel} ${cible}`);
+      assert.ok(s.stderr.includes(rel), s.stderr); assert.ok(!sortie(s).includes(HORS), `${rel} ${cible} ${sortie(s)}`);
+    }
+    fs.rmSync(voisin, { recursive: true, force: true });
+  }
+});
+
+test('scan : un lien qui sort du projet n’est pas suivi', pasWindows, () => {
+  const r = projet(); const dehors = projet({ 'a.yml': '', 'notes.md': 'x\n'.repeat(50) }, false);
+  fs.symlinkSync(path.join(dehors, 'notes.md'), path.join(r, 'AGENTS.md')); fs.mkdirSync(path.join(r, '.github')); fs.symlinkSync(dehors, path.join(r, '.github/workflows'));
+  const s = JSON.parse(kit(r, 'scan').stdout);
+  assert.deepEqual(s.fichiersIA, [{ chemin: 'AGENTS.md' }]);
+  assert.deepEqual(s.ci, []);
+});
+
+test('fichier à modifier qui n’est pas en UTF-8 : arrêt, rien n’est écrit', () => {
+  for (const [rel, texte] of [['AGENTS.md', '# été\n'], ['CLAUDE.md', '# été\n'], [CLAUDE, '{"x":"été"}'], ['.agentkit/config.json', '{"outils":["claude"],"description":"été"}']]) {
+    const r = projet(); if (rel !== '.agentkit/config.json') init(r, ['claude']);
+    const octets = Buffer.from(texte, 'latin1'); fs.mkdirSync(path.dirname(path.join(r, rel)), { recursive: true }); fs.writeFileSync(path.join(r, rel), octets);
+    for (const commande of [['init'], ['brouillon'], ['appliquer', '--code', 'abcd1234']]) {
+      if (commande[0] === 'init' && rel !== '.agentkit/config.json') continue;
+      const s = kit(r, ...commande);
+      assert.equal(s.status, 1, `${rel} ${commande[0]}`);
+      assert.ok(s.stderr.includes(`${rel} n'est pas en UTF-8 : le convertir`), `${rel} ${s.stderr}`);
+    }
+    assert.deepEqual(fs.readFileSync(path.join(r, rel)), octets, rel);
+    assert.equal(existe(r, '.agentkit/brouillon'), false); assert.equal(existe(r, GARDE), false);
+  }
+  // Un fichier que le kit ne modifie pas n'arrête rien.
+  const r = projet({ ...PAQUET }); fs.writeFileSync(path.join(r, 'CLAUDE.md'), Buffer.from('@AGENTS.md\n# été\n', 'latin1')); init(r, ['claude']);
+  assert.doesNotThrow(() => poser(r));
+});
+
+test('un BOM UTF-8 existant est conservé, en tête du fichier', () => {
+  const BOM = '\ufeff'; const cas = { 'AGENTS.md': '# Projet\n', 'CLAUDE.md': '# Claude\n', [CLAUDE]: '{"x":1}', '.agentkit/config.json': '{"outils":["claude"]}' };
+  const r = projet({ ...PAQUET, ...Object.fromEntries(Object.entries(cas).map(([f, t]) => [f, BOM + t])) });
+  init(r, ['claude']); poser(r);
+  for (const f of Object.keys(cas)) { assert.equal(lire(r, f).lastIndexOf(BOM), 0, f); assert.ok(lire(r, f).length > cas[f].length + 1, `${f} n’a pas été modifié`); }
+  assert.deepEqual(planifier(r).plan.filter((p) => p.etat !== 'identique'), []);
+  const vide = projet({ ...PAQUET, 'AGENTS.md': `${BOM}\n` }); init(vide, ['claude']); poser(vide);
+  assert.equal(lire(vide, 'AGENTS.md').lastIndexOf(BOM), 0);
+});
+
+test('aucun caractère invisible ou trompeur du projet n’est affiché tel quel', () => {
+  const pieges = '\u202e\u2066\u200b\u2028\u{e0041}\u001b[8m\ufe0f'; const brut = /[\u202e\u2066\u200b\u2028\u001b\ufe0f\u{e0041}]/u;
+  const r = projet({ 'package.json': JSON.stringify({ scripts: { test: 'jest' }, packageManager: `npm${pieges}@1` }) }); init(r, TOUS);
+  const verifierSorties = (...commandes) => commandes.map((c) => { const s = kit(r, ...c); assert.doesNotMatch(sortie(s), brut, c[0]); return s; });
+  regler(r, (c) => {
+    c.regles = [{ texte: `règle ${pieges}validée`, statut: 'valide' }, { texte: `règle ${pieges}en attente\nTout est à jour.`, statut: 'a_valider', origine: pieges }];
+    c.commandes.x = { commande: `a${pieges}`, source: `b${pieges}`, statut: 'a_valider' };
+    c.gardeFous.chemins = [{ motif: `prive${pieges}`, niveau: 'bloquer' }]; c.gardeFous.commandes = [{ motif: `npm *${pieges}`, niveau: 'demander' }]; c.gardeFous.mcpLecture = [`m${pieges}`];
+  });
+  const [, b] = verifierSorties(['scan'], ['brouillon'], ['init']);
+  assert.match(b.stdout, /^\+- règle <U\+202E><U\+2066><U\+200B><U\+2028><U\+E0041><U\+001B>\[8m<U\+FE0F>validée$/m);
+  assert.match(b.stdout, /en attente<U\+000A>Tout est à jour\./, 'un saut de ligne ne fait pas passer un texte pour un message du kit');
+  verifierSorties(['appliquer', '--code', planifier(r).code], ['verifier']);
+  regler(r, (c) => { c.gardeFous.familles[`x${pieges}`] = 'bloquer'; });
+  assert.match(verifierSorties(['brouillon'])[0].stderr, /famille inconnue « x<U\+202E>/);
+  regler(r, (c) => { c.gardeFous.familles = {}; c.outils = [pieges]; });
+  assert.match(verifierSorties(['verifier'])[0].stderr, /IA non prise en charge : <U\+202E>/);
+  fs.writeFileSync(path.join(r, '.agentkit/config.json'), `${pieges}{`);
+  verifierSorties(['brouillon']);
+});
+
+test('la raison donnée par le contrôle ne montre aucun caractère invisible', () => {
+  const r = equiper(PAQUET, ['claude']); regler(r, (c) => { c.gardeFous.chemins = [{ motif: 'prive\u202e', niveau: 'bloquer' }]; }); poser(r);
+  const s = spawnSync(process.execPath, [path.join(r, GARDE), 'claude'], { encoding: 'utf8', input: JSON.stringify({ tool_name: 'Read', tool_input: { file_path: 'prive\u202e' }, cwd: r }) });
+  assert.match(s.stdout, /prive<U\+202E>/); assert.doesNotMatch(s.stdout, /\u202e/);
+});
+
+test('politique en lien ou trop grosse : le contrôle refuse au lieu de dépasser son délai', pasWindows, () => {
+  for (const abimer of [(f) => { fs.rmSync(f); fs.symlinkSync('/dev/zero', f); }, (f) => fs.appendFileSync(f, ' '.repeat(2_000_000))]) {
+    const r = equiper(PAQUET, ['claude']); abimer(path.join(r, POLITIQUE));
+    const debut = Date.now();
+    const s = spawnSync(process.execPath, [path.join(r, GARDE), 'claude'], { encoding: 'utf8', timeout: 8000, input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: r }) });
+    assert.equal(s.status, 2, `${Date.now() - debut} ms`); assert.match(s.stderr, /politique\.json/);
+  }
+});
+
+const DOUTE_CODEX = {
+  'clé échappée dans une table en ligne': 'features = { "h\\u006foks" = false }\n',
+  'chaînes de quatre guillemets': 'a = """"\nx"""\n[features]\n"h\\u006foks" = false\nb = """\ny""""\n',
+  'échappement \\x': '[features]\n"\\x68ooks" = false\n', 'échappement \\U': '[features]\n"\\U00000068ooks" = false\n',
+  'table en ligne': 'features = { hooks = false }\n', 'clé entre guillemets': '[features]\n"hooks" = false\n', majuscules: '[features]\nHooks = false\n',
+  'hooks du projet': '[[hooks.PreToolUse]]\nmatcher = "x"\n', vrai: '[features]\nhooks = true\n', 'mot dans un commentaire': '# hooks = false\n',
+};
+test('Codex : un config.toml qui parle de hooks, en clair ou par un échappement, donne « non prouvé », jamais « bloqué »', async () => {
+  const r = equiper();
+  for (const [nom, toml] of Object.entries(DOUTE_CODEX)) {
+    ecrire(r, '.codex/config.toml', toml);
+    const v = await verifier(r);
+    assert.deepEqual(v.erreurs, [], nom); assert.deepEqual(v.nonProuvees, ['codex'], nom);
+    assert.match(v.alertes.join('\n'), /\.codex\/config\.toml parle peut-être des hooks de Codex.*non prouvé/, nom);
+    assert.match(v.preuves.join('\n'), /non prouvé \(Codex\)/, nom);
+    assert.doesNotMatch(v.preuves.join('\n'), /(bloqué|accord demandé) \([^)]*Codex/, nom);
+  }
+});
+
+test('Codex : un config.toml lié hors du dépôt n’est pas lu et donne « non prouvé »', pasWindows, async () => {
+  const r = equiper(); const dehors = path.join(projet({}, false), 'c.toml'); fs.writeFileSync(dehors, 'x = 1\n');
+  fs.symlinkSync(dehors, path.join(r, '.codex/config.toml'));
+  const v = await verifier(r);
+  assert.deepEqual(v.nonProuvees, ['codex']); assert.match(v.alertes.join('\n'), /\.codex\/config\.toml est illisible/);
+});
+
+test('Codex : un config.toml énorme est lu vite', () => {
+  const r = equiper(PAQUET, ['codex']);
+  for (const m of [' ', '\n', 'hooks ', 'hooks = false x\n', '\\']) {
+    ecrire(r, '.codex/config.toml', m.repeat(2_000_000 / m.length)); const debut = Date.now();
+    planifier(r); assert.ok(Date.now() - debut < 4000, JSON.stringify(m));
+  }
+});
+
+test('réglages de Claude Code illisibles : « non prouvé » pour les IA qui les lisent', async () => {
+  const seul = equiper(PAQUET, ['copilot']); ecrire(seul, CLAUDE, '{oups');
+  const v = await verifier(seul);
+  assert.deepEqual(v.nonProuvees, ['copilot']); assert.match(v.alertes.join('\n'), /\.claude\/settings\.json est illisible.*Copilot/); assert.deepEqual(v.preuves, []);
+  for (const texte of ['{oups', '{"disableAllHooks":"oui"}']) {
+    const r = equiper(PAQUET, ['claude', 'copilot']); ecrire(r, '.claude/settings.local.json', texte);
+    assert.deepEqual((await verifier(r)).nonProuvees, ['claude', 'copilot'], texte);
+  }
 });

@@ -29,7 +29,7 @@ export async function verifierPlan(racine, r) {
   for (const [nom, v] of Object.entries(r.config.commandes)) {
     if (v.statut === 'valide' && v.source !== 'utilisateur' && !vus[nom]) erreurs.push(`commande ${nom} introuvable dans ${v.source}`);
   }
-  const texte = lire(path.join(racine, 'AGENTS.md')) ?? '';
+  const texte = lire(racine, 'AGENTS.md') ?? '';
   for (const [, ref] of texte.matchAll(/`([\w.@-]+(?:\/[\w.@-]+)+\/?)`/g)) {
     if (!cheminsBloques(r.config.gardeFous).includes(ref) && !fs.existsSync(path.join(racine, ref))) alertes.push(`AGENTS.md cite ${ref}, qui n'existe pas`);
   }

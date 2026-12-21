@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { correspondTexte } from './motifs.mjs';
 import { finOptions, lireDocker, parmi } from './programmes.mjs';
+import { existe, lireOrdinaire, racineDepot } from './chemins.mjs';
 
 const JAMAIS = () => false;
 export const citer = (mot) => `'${mot.replace(/'/g, "'\\''")}'`;
@@ -152,15 +153,18 @@ export function lireScript(nom, args) {
   return lu;
 }
 
-// package.json le plus proche en remontant : { dossier, scripts, nom, espaces }, null s'il n'y en a pas, scripts null s'il est illisible.
+const PAQUET_OCTETS = 1024 * 1024;
+const illisible = (dossier) => ({ dossier, nom: '', scripts: null, espaces: [] });
+
+// package.json le plus proche en remontant : { dossier, scripts, nom, espaces }, null s'il n'y en a pas, scripts null s'il est illisible, trop gros ou un lien.
 export function lirePaquet(dossier, remonter = true) {
   for (let d = dossier; ;) {
     const fichier = path.join(d, 'package.json');
-    if (fs.existsSync(fichier)) {
+    if (existe(fichier)) {
       try {
-        const p = JSON.parse(fs.readFileSync(fichier, 'utf8').replace(/^\uFEFF/, ''));
+        const p = JSON.parse(lireOrdinaire(fichier, PAQUET_OCTETS).replace(/^\uFEFF/, ''));
         return { dossier: d, nom: String(p.name ?? ''), scripts: p.scripts ?? {}, espaces: p.workspaces?.packages ?? p.workspaces ?? [] };
-      } catch { return { dossier: d, nom: '', scripts: null, espaces: [] }; }
+      } catch { return illisible(d); }
     }
     const parent = path.dirname(d);
     if (!remonter || parent === d) return null;
@@ -169,18 +173,19 @@ export function lirePaquet(dossier, remonter = true) {
 }
 
 const PAQUETS_MAX = 300;
-// Paquets d'un dépôt à plusieurs paquets, d'après `workspaces` ou pnpm-workspace.yaml.
+// Paquets d'un dépôt à plusieurs paquets, d'après `workspaces` ou pnpm-workspace.yaml. Un paquet illisible y figure si la liste ne peut pas être complète.
 export function listerPaquets(racine) {
   let motifs = lirePaquet(racine, false)?.espaces ?? [];
   if (!Array.isArray(motifs)) motifs = [];
-  try { motifs = [...motifs, ...[...fs.readFileSync(path.join(racine, 'pnpm-workspace.yaml'), 'utf8').matchAll(/^\s*-\s*['"]?([^'"#\s]+)/gm)].map((m) => m[1])]; } catch { /* pas de pnpm */ }
-  const dossiers = new Set();
-  for (const m of motifs.filter((x) => typeof x === 'string' && !x.startsWith('!'))) {
+  const pnpm = path.join(racine, 'pnpm-workspace.yaml'); const texte = existe(pnpm) ? lireOrdinaire(pnpm, PAQUET_OCTETS) : '';
+  for (const m of (texte ?? '').matchAll(/^[ \t]*-[ \t]*['"]?([^'"#\s]+)/gm)) motifs.push(m[1]);
+  const dossiers = new Set(); let complet = texte !== null && motifs.length <= PAQUETS_MAX;
+  for (const m of motifs.slice(0, PAQUETS_MAX).filter((x) => typeof x === 'string' && !x.startsWith('!'))) {
     const parent = /^(.*?)\/?\*{1,2}$/.exec(m)?.[1];
-    if (parent === undefined) { dossiers.add(path.resolve(racine, m)); continue; }
-    try { for (const e of fs.readdirSync(path.resolve(racine, parent))) dossiers.add(path.resolve(racine, parent, e)); } catch { /* dossier absent */ }
+    let noms = ['']; if (parent !== undefined) try { noms = fs.readdirSync(path.resolve(racine, parent)); } catch { continue; }
+    for (const n of noms) if (dossiers.size < PAQUETS_MAX) dossiers.add(path.resolve(racine, parent ?? m, n)); else { complet = false; break; }
   }
-  return [...dossiers].slice(0, PAQUETS_MAX).map((d) => lirePaquet(d, false)).filter(Boolean);
+  return [...[...dossiers].map((d) => lirePaquet(d, false)).filter(Boolean), ...(complet ? [] : [illisible(racine)])];
 }
 
 export const designe = (filtre, paquet, dossier) => {
@@ -190,7 +195,7 @@ export const designe = (filtre, paquet, dossier) => {
 
 // Textes exécutés par un script, avec ses étapes pre et post. null si le script n'existe pas.
 export function contenuScript(scripts, nom, suite) {
-  const noms = Object.keys(scripts).filter((n) => correspondTexte(nom, n));
+  const noms = nom.includes('*') ? Object.keys(scripts).filter((n) => correspondTexte(nom, n)) : [nom].filter((n) => Object.hasOwn(scripts, n));
   if (!noms.length) return null;
   const lire = (n) => (Object.hasOwn(scripts, n) && typeof scripts[n] === 'string' ? [scripts[n]] : []);
   return noms.flatMap((n) => [...lire(`pre${n}`), ...lire(n).map((t) => [t, ...suite.map(citer)].join(' ')), ...lire(`post${n}`)]);
@@ -233,13 +238,6 @@ export function lireTexteScript(fichier, shebang) {
 // Chemin utilisable tel quel dans une commande, ou null : un espace changerait le découpage.
 const pourTexte = (chemin) => { const c = process.platform === 'win32' ? chemin.replace(/\\/g, '/') : chemin; return /^[\p{L}\p{N}_./@+:-]+$/u.test(c) ? c : null; };
 
-function racineGit(dossier) {
-  for (let d = dossier; ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.git'))) return d;
-    if (path.dirname(d) === d) return null;
-  }
-}
-
 const MUET = String.raw`(?:\s*(?:&>|2>|>)\s*(?:\/dev\/null|&1))*`;
 const RACINE_GIT = new RegExp(String.raw`\$\(\s*git\s+rev-parse\s+--show-toplevel${MUET}(?:\s*\|\|\s*pwd)?\s*\)`, 'g');
 const DOSSIER_ENTRE = new RegExp(String.raw`\$\(\s*cd\s+(?:--\s+|-P\s+)?(?:"([^"$\x60]+)"|'([^']+)'|([^\s"'$\x60;&|()<>]+))${MUET}\s*(?:&&|;)\s*pwd(?:\s+-[LP])?\s*\)`, 'g');
@@ -252,7 +250,7 @@ export function resoudreDossiers(texteRecu, dossier) {
   let texte = texteRecu;
   for (let n = 0; n < RESOLUTIONS_MAX; n += 1) {
     const avant = texte;
-    if (texte.includes('rev-parse')) { const r = racineGit(dossier); const c = r && pourTexte(r); if (c) texte = texte.replace(RACINE_GIT, c); }
+    if (texte.includes('rev-parse')) { const r = racineDepot(dossier); const c = r && pourTexte(r); if (c) texte = texte.replace(RACINE_GIT, c); }
     texte = texte.replace(DOSSIER_ENTRE, (brut, a, b, c, position, tout) => {
       const cible = a ?? b ?? c;
       if (/^~|[*?[]/.test(cible) || (!path.isAbsolute(cible) && /\b(cd|pushd|popd)\b/.test(tout.slice(0, position)))) return brut; // dossier de départ incertain
@@ -261,10 +259,10 @@ export function resoudreDossiers(texteRecu, dossier) {
     for (const m of [...texte.matchAll(AFFECTATION_FIXE)].slice(0, 20)) {
       const [, nom, , valeur] = m;
       if (/\b(if|while|until|for|case|then|do|else)\b|[({]/.test(texte.slice(texte.lastIndexOf('\n', m.index - 1) + 1, m.index))) continue; // affectation peut-être conditionnelle
-      const ecritures = texte.match(new RegExp(`(?<![\\w$])${nom}(\\[[^\\]]*\\])?\\+?=|\\b(for|read|unset|local|declare|typeset|mapfile|printf -v|getopts)\\b[^;\\n]*\\b${nom}\\b`, 'g')) ?? [];
+      const mentions = texte.match(new RegExp(`(?<![\\w$]|\\$\\{)${nom}(?!\\w)`, 'g')) ?? []; // hors $nom et \${nom} : la moindre autre mention peut être une affectation
       const fin = m.index + m[0].length;
       const usage = new RegExp(`\\$(?:${nom}(?!\\w)|\\{${nom}\\})`, 'g');
-      if (ecritures.length === 1 && !usage.test(texte.slice(0, m.index))) texte = texte.slice(0, fin) + texte.slice(fin).replace(usage, valeur);
+      if (mentions.length === 1 && !usage.test(texte.slice(0, m.index))) texte = texte.slice(0, fin) + texte.slice(fin).replace(usage, valeur);
     }
     if (texte === avant) break;
   }
@@ -279,15 +277,15 @@ export function situer(texte, dossierBrut, source) {
   return texte.replace(new RegExp(`\\$\\(\\s*dirname\\s+(?:--\\s+)?(?:"(?:${nom})"|(?:${nom}))\\s*\\)`, 'g'), dossier);
 }
 
-// Le découpage ne garde que le nom des programmes. Cherche dans le texte les chemins écrits : nom → { './x.sh', … }
+// Le découpage ne garde que le nom des programmes. Cherche dans le texte les chemins écrits : nom → { './x.sh', … }, vide pour un nom écrit sans chemin.
 export function cheminsEcrits(texte) {
   const trouves = new Map();
   for (const [, simple, double, nu] of texte.matchAll(/'([^']*)'|"([^"]*)"|((?:\\[\s\S]|[^\s;&|()<>'"`\\])+)/g)) {
     const mot = simple ?? double ?? nu.replace(/\\([\s\S])/g, '$1');
-    if (!mot.includes('/') || mot.length > 4096) continue;
+    if (mot.length > 4096 || (nu === undefined && !mot.includes('/'))) continue;
     const nom = mot.split('/').at(-1).toLowerCase();
     if (!trouves.has(nom)) trouves.set(nom, new Set());
-    trouves.get(nom).add(mot);
+    if (mot.includes('/')) trouves.get(nom).add(mot);
   }
   return trouves;
 }
