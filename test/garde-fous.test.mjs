@@ -1019,3 +1019,28 @@ test('configuration d’une autre version : trop récente refusée, ancienne lue
     assert.doesNotThrow(() => faire(avec({ version: 1, interdits: ['prive', 'src/'] })));
   }
 });
+
+test('verifier signale un fichier de mots de passe apparu après l’installation, sans bloquer', async () => {
+  const r = equiper(); const alertes = async () => (await verifier(r)).alertes.filter((a) => /mots de passe/.test(a));
+  assert.deepEqual(await alertes(), []);
+  ecrire(r, 'api/src/main/resources/application-local.yml', 'motdepasse: factice');
+  const [alerte, ...autres] = await alertes();
+  assert.deepEqual(autres, []); assert.match(alerte, /api\/src\/main\/resources\/application-local\.yml.*\*\*\/application-local\.\*.*gardeFous\.chemins.*secretsIgnores/);
+  assert.doesNotMatch(alerte, /factice/); assert.equal(kit(r, 'verifier').status, 0);
+  regler(r, (c) => { c.secretsIgnores = ['api/src/main/resources/application-local.yml']; }); poser(r);
+  assert.deepEqual(await alertes(), []);
+});
+
+test('verifier signale les dossiers du kit ignorés par Git', async () => {
+  const cas = {
+    '.claude/\n': ['.claude'], '/.agentkit\n.codex/\n.github\n': ['.agentkit', '.codex', '.github'], '.agentkit/garde/\n': ['.agentkit/garde'], '.github/hooks/\n': ['.github/hooks'],
+    'node_modules/\n': [], '.claude/settings.local.json\n': [], '.claude\n!.claude/settings.json\n': [], '# .claude\n': [], '': [],
+  };
+  for (const [gitignore, attendus] of Object.entries(cas)) {
+    const r = equiper({ ...PAQUET, '.gitignore': gitignore }); const { alertes, erreurs } = await verifier(r);
+    assert.deepEqual(erreurs, []);
+    assert.deepEqual(alertes.filter((a) => /ignoré par Git/.test(a)).map((a) => a.split(' ')[0]).sort(), attendus, JSON.stringify(gitignore));
+  }
+  const r = equiper({ ...PAQUET, '.gitignore': '.claude\n' }, ['codex']);
+  assert.doesNotMatch((await verifier(r)).alertes.join('\n'), /ignoré par Git/, 'dossier où le kit n’écrit rien');
+});
