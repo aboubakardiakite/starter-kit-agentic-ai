@@ -112,7 +112,7 @@ export function classerCibles(nom, args) {
     ...(/deploy|release|publish|(^|[^a-z])prod(uction)?(?![a-z])/.test(c) ? [['deploiement', `${quoi} un déploiement ou une publication`]] : []),
     ...(/push/.test(c) ? [['push', `${quoi} un envoi`]] : []),
     ...(MOT_BASE.test(c) && /drop|reset/.test(c) ? [['base-suppression', `${quoi} une remise à zéro de la base`]] : []),
-    ...(MOT_BASE.test(c) && /migrate|seed/.test(c) ? [['base-modification', `${quoi} une modification de la base`]] : []),
+    ...(!/status/.test(c) && (/(^|[^a-z])(migrate|migrations)(?![a-z])/.test(c) || (MOT_BASE.test(c) && /migrate|seed/.test(c))) ? [['base-modification', `${quoi} une modification de la base`]] : []),
   ]);
 }
 

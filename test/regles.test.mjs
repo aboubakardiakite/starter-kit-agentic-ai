@@ -362,6 +362,36 @@ test('cibles de make, just, task et rake jugées sur leur nom', () => {
   assert.equal(juger('make reset-db', { p }).niveau, 'autoriser');
 });
 
+test('texte lu puis transmis à un autre programme : il compte encore', () => {
+  tous('demander', undefined, [
+    'ls -a | grep .env | xargs cat', 'find . -type f | grep "\\.env" | xargs cat', 'git ls-files | grep "\\.env" | xargs head', 'for f in $(ls -a | grep .env); do cat "$f"; done', 'F=$(ls -a | grep .env | head -1); cat "$F"', 'ls -a | grep .env | xargs grep CLE',
+    'cat deploy.sh | bash', 'head -20 deploy.sh | bash', 'sed "s/a/b/" deploy.sh | bash', 'cat scripts/push.sh | sh', 'eval "$(grep push cmds.txt)"', 'cat deploy.sh | tr a b | bash', '{ cat deploy.sh; } | bash', '(cat deploy.sh) | bash', 'for f in a; do cat "deploy-$f"; done | bash', 'bash <(cat deploy.sh)', 'eval `grep push cmds.txt`', 'cat deploy.sh 2>/dev/null | sudo bash',
+    'cat $(ls -a | grep .env)', 'cat $(find . -name .env)', 'cat `find . -name .env`', 'find . -name .env | while read f; do cat "$f"; done', 'while read f; do cat "$f"; done < <(find . -name .env)',
+  ]);
+  tous('autoriser', undefined, [
+    'find . -name "*.ts" | xargs grep -l "deploy"', 'X=a; grep deploy $X | sort | uniq -c', 'X=a; grep deploy $X > resultat.txt', 'X=a; grep deploy $X 2>&1 | tee resultat.txt', 'X=a; (grep deploy $X) | wc -l', 'for f in src/*; do grep push "$f"; done | sort', 'find . -name "*.ts" | xargs -n 1 grep push | head', 'X=a; grep push $X || echo rien', 'X=a; grep push $X && ls',
+    'echo $(grep .env .gitignore)', 'cat $(git ls-files | grep md)', 'git branch | while read b; do echo "$b"; done', 'cat "$(git rev-parse --show-toplevel)/.env.example"', `git commit -m "$(cat <<'EOF'\nretire .env et push\nEOF\n)"`,
+  ]);
+});
+
+test('clé transmise ou affichée selon sa destination', () => {
+  tous('autoriser', undefined, [
+    'PASS=0; FAIL=0; echo "pass $PASS fail $FAIL"', 'echo "$pass/$total tests"', 'echo "Passed: $PASS, Failed: $FAIL"',
+    'echo "$API_KEY" | gh secret set X', 'echo -n "$API_KEY" | npx wrangler secret put X', "printf '%s' \"$API_KEY\" | vercel env add X production", 'echo "$SSH_PRIVATE_KEY" | ssh-add -', 'echo "$API_KEY" | base64 | gh secret set X', '{ echo "$API_KEY"; } | gh secret set X', 'curl -H "Authorization: Bearer $(echo $API_KEY)" https://x.fr', 'printenv API_KEY | gh secret set X', 'echo -n "$API_KEY" | wc -c', 'LONGUEUR=$(echo -n "$API_KEY" | wc -c); echo $LONGUEUR', 'echo "$API_KEY" | grep -q "^sk-" && echo ok', 'if true; then echo "$API_KEY" | gh secret set X; fi',
+  ]);
+  tous('demander', 'deploiement', ['echo "$API_KEY" | gcloud secrets create x --data-file=-']);
+  tous('bloquer', 'secrets', [
+    'echo $STRIPE_SECRET_KEY | head -c 8', 'echo "$DB_PASS"', 'echo "$API_KEY" | base64', 'echo "$API_KEY" | grep sk', 'echo "$API_KEY" | tr -d a | cat', 'echo "$API_KEY" | tee cle.txt | gh secret set X', 'echo "$API_KEY" > cle.txt', 'echo "$API_KEY" || gh secret set X', 'echo "$API_KEY"; echo "$API_KEY" | gh secret set X', 'echo "$API_KEY" | xargs echo', 'echo "$(echo $API_KEY)"', 'cat <(echo $API_KEY)', '(echo "$API_KEY") | cat', 'echo "$API_KEY" | while read l; do echo $l; done', 'bash -c \'echo $API_KEY\'',
+  ]);
+  const r = projet({ 'essais.sh': '#!/bin/bash\nPASS=0; FAIL=0\nPASS=$((PASS+1))\necho "Passed: $PASS, Failed: $FAIL"\n' });
+  assert.equal(juger('./essais.sh', { r }).niveau, 'autoriser');
+});
+
+test('cible migrate sans mot de base', () => {
+  tous('demander', 'base-modification', ['make migrate', 'just migrate', 'task migrations', 'rake db:migrate', 'make db:migrate', 'make migrate-up']);
+  tous('autoriser', undefined, ['make reset', 'rake db:migrate:status', 'make migrate-status', 'make makemigrations']);
+});
+
 test('décision rapide, même sur une commande énorme', () => {
   const longues = ['npm run build', `git add ${'src/a.js '.repeat(3000)}`, `rm -rf ${'dist/a '.repeat(3000)}`, `${'cd a;'.repeat(300)}rm -rf dist`, `npx ${'x '.repeat(20000)}`, 'npm run build;'.repeat(300), `echo ${'a'.repeat(100000)}`, `node -e "${"'".repeat(50000)}"`, `make ${'a-'.repeat(20000)}`, `make ${'a '.repeat(20000)}`, `cat ${'*a'.repeat(2000)}`, `psql <<EOF\n${' \n'.repeat(90000)}EOF`, `psql -c "${'update '.repeat(20000)}"`, `rm ${Array.from({ length: 5000 }, (_, i) => `f${i}`).join(' ')}`];
   for (const c of longues) {

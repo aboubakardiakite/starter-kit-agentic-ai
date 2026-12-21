@@ -134,12 +134,14 @@ export const deplaceSesSources = DEPLACEMENTS;
 // --- Clés affichées par une variable ---
 
 const SEGMENT_SECRET = parmi('key keys apikey token secret secrets password passwd passphrase pass pwd mdp credential credentials');
+const COMPTEUR = /^(n|nb|num|tests?|total|count|all|fail|failed)$/;
 const SUFFIXE_ANODIN = parmi('file path dir count length size');
 // Comparaison par segment : API_KEY et apiKey, pas MONKEY ni KEYBOARD_LAYOUT.
 export function nomDeCle(nom) {
   const segments = nom.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase().split(/[_\d]+/).filter(Boolean);
   if (/^(keys?|PWD|pwd)$/.test(nom) || SUFFIXE_ANODIN(segments.at(-1))) return false; // boucle « for key in », dossier courant
-  return segments.some((s) => SEGMENT_SECRET(s));
+  // « pass » seul est surtout un compteur de tests : il lui faut un voisin, comme DB_PASS.
+  return segments.some((s) => SEGMENT_SECRET(s) && (s !== 'pass' || segments.some((x) => x !== 'pass' && !COMPTEUR.test(x))));
 }
 
 // Nom de la variable de clé qu'un programme d'affichage montrerait, ou null. ${#CLE} et ${CLE:+x} ne montrent pas la valeur.
@@ -154,8 +156,6 @@ export function cleAffichee(nom, args) {
   }
   return null;
 }
-// Programme qui consomme une clé sur son entrée sans la montrer : docker login --password-stdin
-export const consommeCle = (args) => args.some((a) => /^--([\w-]*stdin|with-token)$/.test(a));
 
 // --- Programmes qui ne font que lire ou afficher ---
 
