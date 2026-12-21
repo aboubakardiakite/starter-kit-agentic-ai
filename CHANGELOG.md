@@ -20,6 +20,8 @@
 
 - Un fichier de secrets apparu après la configuration est signalé.
 - Un dossier illisible n'arrête plus le scan : il est listé.
+- Avec `--global`, le kit est aussi installé là où Copilot le cherche.
+- `--outils` accepte des noms séparés par des espaces : PowerShell peut transformer ainsi une liste sans guillemets, et seule la première IA était installée.
 
 ### À savoir
 

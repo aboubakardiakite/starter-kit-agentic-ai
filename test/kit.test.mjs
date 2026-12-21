@@ -134,6 +134,22 @@ test('installation puis lancement en ligne de commande', () => {
   assert.equal(lancer(kit, 'inconnu').status, 1);
 });
 
+test('installateur : chaque IA trouve le kit, avec des virgules ou des espaces entre les noms', () => {
+  const installer = (...options) => {
+    const [r, maison] = [projet({}), projet({})];
+    const { status, stderr } = spawnSync(process.execPath, [path.join(depot, 'installer.mjs'), ...options], { cwd: r, encoding: 'utf8', env: { ...process.env, HOME: maison, USERPROFILE: maison } });
+    const poses = (base) => ['.agents', '.claude'].filter((d) => fs.existsSync(path.join(base, d, 'skills/starter-kit-agentique/SKILL.md')));
+    return { status, stderr, projet: poses(r), maison: poses(maison) };
+  };
+  const pose = (options, dansProjet, dansMaison = []) => { const { status, projet: p, maison } = installer(...options); assert.deepEqual([status, p, maison], [0, dansProjet, dansMaison], options.join(' ')); };
+  pose(['--outils', 'claude,copilot'], ['.claude']); // dans un projet, Copilot lit aussi .claude/skills
+  pose(['--outils', 'claude,copilot', '--global'], [], ['.agents', '.claude']); // pas dans le dossier personnel
+  pose(['--outils', 'claude', '--global'], [], ['.claude']);
+  pose(['--global', '--outils', 'claude', 'copilot', 'codex'], [], ['.agents', '.claude']); // PowerShell sépare une liste sans guillemets
+  pose(['--outils', 'claude,', 'codex'], ['.agents', '.claude']);
+  for (const options of [['--outils', 'claude', 'autre'], ['--outils'], []]) { const { status, stderr, projet: p } = installer(...options); assert.deepEqual([status, p], [1, []]); assert.match(stderr, /^Usage/); }
+});
+
 // --- diff.mjs : les différences montrées avant accord sont calculées sans Git ---
 
 const PAIRES = {

@@ -7,18 +7,22 @@ import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
 const val = (n) => { const i = args.indexOf(n); return i < 0 ? undefined : args[i + 1]; };
-const outils = (val('--outils') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+// PowerShell transforme une liste sans guillemets en plusieurs arguments : tout ce qui suit --outils, jusqu'à l'option suivante, est lu.
+const apres = args.includes('--outils') ? args.slice(args.indexOf('--outils') + 1) : [];
+const fin = apres.findIndex((a) => a.startsWith('--'));
+const outils = apres.slice(0, fin < 0 ? undefined : fin).join(',').split(',').map((s) => s.trim()).filter(Boolean);
 const connus = ['claude', 'copilot', 'codex'];
 if (!outils.length || outils.some((o) => !connus.includes(o))) {
   console.error('Usage : installer --outils claude,copilot,codex [--projet <dossier> | --global]');
   process.exit(1);
 }
-const base = args.includes('--global') ? os.homedir() : path.resolve(val('--projet') ?? '.');
+const global = args.includes('--global');
+const base = global ? os.homedir() : path.resolve(val('--projet') ?? '.');
 if (!fs.existsSync(base)) { console.error(`Dossier introuvable : ${base}`); process.exit(1); }
 const dossiers = new Set();
 if (outils.includes('claude')) dossiers.add('.claude/skills');
-if (outils.includes('codex')) dossiers.add('.agents/skills');
-if (!dossiers.size) dossiers.add('.agents/skills'); // Copilot lit les deux emplacements
+// Copilot lit les deux emplacements dans un projet, mais pas ~/.claude/skills dans le dossier personnel.
+if (outils.includes('codex') || (outils.includes('copilot') && (global || !dossiers.size))) dossiers.add('.agents/skills');
 const source = path.join(path.dirname(fileURLToPath(import.meta.url)), 'skill');
 for (const d of dossiers) {
   const dest = path.join(base, d, 'starter-kit-agentique');

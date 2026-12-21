@@ -68,27 +68,77 @@ test('l’extrait de session montre les textes du contrôle', () => {
   }
 });
 
-test('ce que le README dit non protégé passe vraiment', () => {
-  const juger = creerJuge(); const [ligne] = partie('Ce qui n’est pas protégé').split('\n').filter((l) => l.startsWith('- **Commandes'));
-  assert.ok(codes(ligne).length >= 3);
-  for (const c of codes(ligne)) assert.equal(juger(c, 'claude').permissionDecision, undefined, c);
+test('ce que le README dit non protégé passe vraiment, dans les trois IA', () => {
+  const juger = creerJuge(); const lignes = partie('Ce qui n’est pas protégé').split('\n');
+  const commandes = codes(lignes.find((l) => l.startsWith('- **Commandes')));
+  const personnels = codes(lignes.find((l) => l.startsWith('- **Identifiants personnels')) ?? '').map((f) => `cat ${f}`); // ligne retirée si le contrôle les bloque
+  assert.ok(commandes.length >= 3);
+  for (const c of [...commandes, ...personnels]) for (const ia of TOUS) assert.equal(juger(c, ia).permissionDecision, undefined, `${c}, ${ia}`);
 });
 
-test('chaque fichier annoncé est écrit, et la désinstallation du README ne laisse rien du kit', () => {
-  const siens = { 'package.json': '{}', 'AGENTS.md': 'Mes consignes\n', 'CLAUDE.md': 'Pour Claude\n', '.claude/settings.json': '{"model":"x","permissions":{"deny":["Read(./perso)"]}}', '.codex/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo"}]}]}}' };
+test('un fichier de mots de passe créé après la configuration est lisible, comme le dit le README', () => {
+  assert.match(partie('Ce qui n’est pas protégé'), /`application-local\.yml` créé après/);
+  assert.equal(creerJuge()('cat application-local.yml', 'claude').permissionDecision, undefined);
+});
+
+// Fichiers de l'utilisateur, présents avant le kit.
+const SIENS = {
+  'package.json': '{}', 'docs/guide.md': 'x', 'CLAUDE.md': 'Pour Claude\n', '.claude/agents/mien.md': '---\nname: mien\n---\nÀ moi\n',
+  '.claude/settings.json': '{"model":"x","permissions":{"deny":["Read(./perso)"]}}', '.codex/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo"}]}]}}',
+};
+const GENERES = ['.claude/agents/relecteur.md', '.github/agents/relecteur.agent.md', '.codex/agents/relecteur.toml'];
+const fichiers = (r, d = '') => fs.readdirSync(path.join(r, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? fichiers(r, `${d}${e.name}/`) : [`${d}${e.name}`])).sort();
+function equiper(siens = SIENS) {
   const r = projet(siens); init(r, TOUS);
   nouvelAgent(r, 'relecteur', { description: 'Relit', instructions: 'Lis le code.' });
-  const ecrits = poser(r);
-  for (const f of codes(partie('Ce qui est écrit dans ton projet')).filter((c) => /^\.(claude|github|codex)\//.test(c))) assert.ok(ecrits.includes(f.replace('<nom>', 'relecteur')), f);
+  const f = path.join(r, '.agentkit/agents/relecteur.json'); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), sources: ['docs/guide.md'] }));
+  return { r, ecrits: poser(r) };
+}
 
-  const texte = partie('Désinstaller');
-  const f = path.join(r, '.agentkit/config.json'); const config = JSON.parse(fs.readFileSync(f, 'utf8'));
-  fs.writeFileSync(f, JSON.stringify({ ...config, ...JSON.parse(`{${/```json\n([^]*?)\n```/.exec(texte)[1]}}`) }));
-  poser(r);
-  for (const x of ['.agentkit/garde', '.agentkit/politique.json', '.github/hooks/agentkit.json']) assert.ok(!fs.existsSync(path.join(r, x)), x);
-  for (const x of ['.claude/settings.json', '.codex/hooks.json']) assert.deepEqual(JSON.parse(lire(r, x)), JSON.parse(siens[x]), x);
-  // Le reste se retire à la main : chaque trace restante doit être nommée dans le README.
-  for (const x of ['.claude/agents/<nom>.md', '.github/agents/<nom>.agent.md', '.codex/agents/<nom>.toml']) { assert.ok(texte.includes(x), x); assert.ok(fs.existsSync(path.join(r, x.replace('<nom>', 'relecteur'))), x); }
-  for (const x of ['agentkit:debut', 'agentkit:fin']) { assert.ok(texte.includes(x)); for (const m of ['AGENTS.md', 'CLAUDE.md']) assert.ok(lire(r, m).includes(x), m); }
-  assert.ok(texte.includes('`.agentkit/`'));
+test('chaque fichier annoncé est écrit', () => {
+  const { ecrits } = equiper();
+  for (const f of codes(partie('Ce qui est écrit dans ton projet')).filter((c) => /^\.(claude|github|codex)\/(?!skills)/.test(c))) assert.ok(ecrits.includes(f.replace('<nom>', 'relecteur')), f);
 });
+
+test('désinstallation : le README garde l’ordre sûr et dit comment reconnaître les fichiers du kit', () => {
+  const texte = partie('Désinstaller');
+  const ordre = ['Généré par agentkit', '.agentkit/agents/', '"gardeFous"', 'agentkit.mjs brouillon', 'appliquer --code', 'Plus aucun garde-fou actif', 'agentkit:debut', 'dossier `.agentkit/`', '.claude/skills/starter-kit-agentique` et'].map((x) => { const i = texte.indexOf(x); assert.ok(i >= 0, x); return i; });
+  assert.deepEqual(ordre, [...ordre].sort((a, b) => a - b));
+  for (const x of ['.claude/agents/', '.github/agents/', '.codex/agents/', 'CONFLIT', '--remplacer', 'virgule']) assert.ok(texte.includes(x), x);
+});
+
+const incident = {
+  simple: () => {},
+  'source d’un agent disparue': (r) => fs.rmSync(path.join(r, 'docs/guide.md')),
+  'agent modifié à la main': (r) => fs.appendFileSync(path.join(r, GENERES[0]), 'ajout'),
+  'contrôle modifié à la main': (r) => fs.appendFileSync(path.join(r, '.agentkit/garde/garde.mjs'), '// ajout\n'),
+};
+for (const [cas, abimer] of Object.entries(incident)) {
+  for (const [avec, siens] of [['avec', { ...SIENS, 'AGENTS.md': 'Mes consignes\n' }], ['sans', SIENS]]) {
+    test(`désinstallation en suivant le README, ${cas}, ${avec} AGENTS.md : il ne reste que les fichiers de l’utilisateur`, () => {
+      const texte = partie('Désinstaller'); const { r } = equiper(siens); abimer(r);
+      const sansSource = !fs.existsSync(path.join(r, 'docs/guide.md'));
+      // 1. Agents : ceux que leur contenu désigne, puis leurs définitions.
+      const trouves = ['.claude/agents/', '.github/agents/', '.codex/agents/'].flatMap((d) => fichiers(r, d)).filter((f) => lire(r, f).includes('Généré par agentkit'));
+      assert.deepEqual(trouves.sort(), [...GENERES].sort());
+      for (const f of trouves) fs.rmSync(path.join(r, f));
+      fs.rmSync(path.join(r, '.agentkit/agents'), { recursive: true });
+      // 2. Garde-fous, avec --remplacer si un conflit est annoncé.
+      const f = path.join(r, '.agentkit/config.json');
+      fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), ...JSON.parse(`{${/```json\n([^]*?)\n```/.exec(texte)[1]}}`) }));
+      const conflits = planifier(r).plan.filter((p) => p.etat === 'conflit').map((p) => p.rel);
+      assert.deepEqual(conflits, cas.startsWith('contrôle') ? ['.agentkit/garde/garde.mjs'] : []);
+      appliquer(r, planifier(r, conflits).code, conflits);
+      for (const x of ['.claude/settings.json', '.codex/hooks.json']) assert.ok(!lire(r, x).includes('.agentkit/garde'), x);
+      // 3. Le reste.
+      for (const m of ['AGENTS.md', 'CLAUDE.md']) {
+        const reste = lire(r, m).replace(/<!-- agentkit:debut[^]*<!-- agentkit:fin -->/, '').replace(/^@AGENTS\.md\n+/, '').trim();
+        if (reste) fs.writeFileSync(path.join(r, m), `${reste}\n`); else fs.rmSync(path.join(r, m));
+      }
+      fs.rmSync(path.join(r, '.agentkit'), { recursive: true });
+
+      assert.deepEqual(fichiers(r), Object.keys(siens).filter((x) => !(sansSource && x === 'docs/guide.md')).sort());
+      for (const x of fichiers(r)) { if (x.endsWith('.json')) assert.deepEqual(JSON.parse(lire(r, x)), JSON.parse(siens[x]), x); else assert.equal(lire(r, x), siens[x], x); }
+    });
+  }
+}
