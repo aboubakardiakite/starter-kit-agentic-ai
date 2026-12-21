@@ -52,6 +52,10 @@ export function deballer(nom, args, entree = '') {
     if (!lance.includes(args[i])) return null;
     return npx(args.slice(args[i] === 'node' ? i : i + 1));
   }
+  if (/^(python[\d.]*|py)$/.test(nom)) { // python -m flask db upgrade
+    const i = finOptions(args, parmi('-m -W -X -c'));
+    return args[i - 2] === '-m' ? { avant: [], texte: enTexte(args.slice(i - 1)) } : null;
+  }
   const docker = lireDocker(nom, args);
   if (docker) {
     if (docker.sous !== 'exec' && docker.sous !== 'run') return null;
@@ -226,9 +230,51 @@ export function lireTexteScript(fichier, shebang) {
   } catch { return null; }
 }
 
+// Chemin utilisable tel quel dans une commande, ou null : un espace changerait le découpage.
+const pourTexte = (chemin) => { const c = process.platform === 'win32' ? chemin.replace(/\\/g, '/') : chemin; return /^[\p{L}\p{N}_./@+:-]+$/u.test(c) ? c : null; };
+
+function racineGit(dossier) {
+  for (let d = dossier; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+const MUET = String.raw`(?:\s*(?:&>|2>|>)\s*(?:\/dev\/null|&1))*`;
+const RACINE_GIT = new RegExp(String.raw`\$\(\s*git\s+rev-parse\s+--show-toplevel${MUET}(?:\s*\|\|\s*pwd)?\s*\)`, 'g');
+const DOSSIER_ENTRE = new RegExp(String.raw`\$\(\s*cd\s+(?:--\s+|-P\s+)?(?:"([^"$\x60]+)"|'([^']+)'|([^\s"'$\x60;&|()<>]+))${MUET}\s*(?:&&|;)\s*pwd(?:\s+-[LP])?\s*\)`, 'g');
+const AFFECTATION_FIXE = /(?:^|;[ \t]*)(?:(?:export|readonly)[ \t]+)?([A-Za-z_]\w*)=(["']?)(\/[^\s"'$`;&|()<>]*|[A-Za-z]:\/[^\s"'$`;&|()<>]*)\2(?=[ \t]*(?:$|;|&&))/gm;
+const RESOLUTIONS_MAX = 5;
+
+// Remplace par leur valeur les dossiers que tant de scripts calculent au début : $(git rev-parse --show-toplevel), $(cd X && pwd),
+// et une variable affectée une seule fois, sans condition, avec un chemin absolu.
+export function resoudreDossiers(texteRecu, dossier) {
+  let texte = texteRecu;
+  for (let n = 0; n < RESOLUTIONS_MAX; n += 1) {
+    const avant = texte;
+    if (texte.includes('rev-parse')) { const r = racineGit(dossier); const c = r && pourTexte(r); if (c) texte = texte.replace(RACINE_GIT, c); }
+    texte = texte.replace(DOSSIER_ENTRE, (brut, a, b, c, position, tout) => {
+      const cible = a ?? b ?? c;
+      if (/^~|[*?[]/.test(cible) || (!path.isAbsolute(cible) && /\b(cd|pushd|popd)\b/.test(tout.slice(0, position)))) return brut; // dossier de départ incertain
+      return pourTexte(path.resolve(dossier, cible)) ?? brut;
+    });
+    for (const m of [...texte.matchAll(AFFECTATION_FIXE)].slice(0, 20)) {
+      const [, nom, , valeur] = m;
+      if (/\b(if|while|until|for|case|then|do|else)\b|[({]/.test(texte.slice(texte.lastIndexOf('\n', m.index - 1) + 1, m.index))) continue; // affectation peut-être conditionnelle
+      const ecritures = texte.match(new RegExp(`(?<![\\w$])${nom}(\\[[^\\]]*\\])?\\+?=|\\b(for|read|unset|local|declare|typeset|mapfile|printf -v|getopts)\\b[^;\\n]*\\b${nom}\\b`, 'g')) ?? [];
+      const fin = m.index + m[0].length;
+      const usage = new RegExp(`\\$(?:${nom}(?!\\w)|\\{${nom}\\})`, 'g');
+      if (ecritures.length === 1 && !usage.test(texte.slice(0, m.index))) texte = texte.slice(0, fin) + texte.slice(fin).replace(usage, valeur);
+    }
+    if (texte === avant) break;
+  }
+  return texte;
+}
+
 // Remplace $(dirname "$0") par le dossier du script. Lu par source, $0 désigne le shell : seul BASH_SOURCE compte.
-export function situer(texte, dossier, source) {
-  if (!/^[\w./@+:-]+$/.test(dossier)) return texte; // un espace changerait le découpage
+export function situer(texte, dossierBrut, source) {
+  const dossier = pourTexte(dossierBrut);
+  if (dossier === null) return texte;
   const nom = `${source ? '' : '\\$0|\\$\\{0\\}|'}\\$BASH_SOURCE|\\$\\{BASH_SOURCE(?:\\[0\\])?\\}`;
   return texte.replace(new RegExp(`\\$\\(\\s*dirname\\s+(?:--\\s+)?(?:"(?:${nom})"|(?:${nom}))\\s*\\)`, 'g'), dossier);
 }

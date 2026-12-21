@@ -38,7 +38,7 @@ export function lireDocker(nom, args) {
 
 // --- SQL ---
 
-const CLIENTS = parmi('psql mysql mariadb sqlite3 sqlcmd mongosh');
+const CLIENTS = parmi('psql mysql mariadb sqlite3 sqlcmd mongosh mongo pgcli mycli litecli cockroach clickhouse-client duckdb cqlsh bq');
 const SQL_DETRUIT = /\b(drop|truncate)\s+[\w"[`]|\bdropDatabase\b|\.drop(Collection|Index|Indexes)?\s*\(/i;
 const SQL_MODIFIE = new RegExp([
   /(^|[;(])\s*(delete|update|insert|alter|create|merge|replace|grant|revoke|call|do|exec|execute|copy|rename|vacuum|reindex|load|refresh)\s/,
@@ -60,7 +60,7 @@ function classerSql(nom, args, appel, entreeFichier) {
   if (textes.some((t) => SQL_DETRUIT.test(t))) return ['base-suppression', `requête ${nom} qui supprime des données ou des tables`];
   if (textes.some((t) => SQL_MODIFIE.test(t))) return ['base-modification', `requête ${nom} qui peut modifier la base`];
   const fichier = args.some((a) => /\.sql$/i.test(a)) || (entreeFichier && appel.redirections.some((r) => /\.sql$/i.test(r)))
-    || (nom === 'mongosh' ? args.some((a) => /\.m?js$/i.test(a)) : args.some((a) => OPTION_FICHIER.test(a)));
+    || (/^mongo(sh)?$/.test(nom) ? args.some((a) => /\.m?js$/i.test(a)) : args.some((a) => OPTION_FICHIER.test(a)));
   if (fichier || appel.entreeInconnue) return ['base-modification', `requêtes ${nom} au contenu inconnu`];
   return null;
 }
@@ -69,22 +69,53 @@ function classerSql(nom, args, appel, entreeFichier) {
 
 const BASE_DETRUITE = [
   /^dropdb\b/, /^mysqladmin .*\bdrop\b/, /^prisma (.* )?migrate reset\b/, /^typeorm (.* )?schema:drop\b/, /^sequelize (.* )?db:drop\b/, /^(\S+ )?(rails|rake) (.* )?db:(drop|reset|purge|migrate:reset|schema:load|structure:load)\b/,
-  /^(\S+ )?(\S*\/)?artisan (migrate:(fresh|reset|refresh)|db:wipe)\b/, /\bmanage\.py (flush|reset_db)\b/, /^flyway (.* )?clean\b/, /^liquibase (.* )?drop-?all\b/i, /^supabase (.* )?db reset\b/, /^(dbmate|migrate) (.* )?drop\b/,
-  /\bdoctrine:(database|schema):drop\b/, /^firebase (.* )?(firestore:delete|database:remove)\b/, /^redis-cli (.* )?flush(all|db)\b/i, /^aws (.* )?delete-(table|db-\S+)/, /^gcloud (.* )?sql (databases|instances) delete\b/,
+  /^(\S+ )?(\S*\/)?artisan (migrate:(fresh|reset|refresh)|db:wipe)\b/, /(\bmanage\.py|^django(-admin)?) (flush|reset_db)\b/, /^dotnet ef database drop\b/, /^mix ecto\.(drop|reset)\b/, /^wrangler (.* )?d1 delete\b/, /^flyway (.* )?clean\b/, /^liquibase (.* )?drop-?all\b/i, /^supabase (.* )?db reset\b/, /^(dbmate|migrate) (.* )?drop\b/,
+  /\bdoctrine:(database|schema):drop\b/, /^firebase (.* )?(firestore:delete|database:remove)\b/, /^redis-cli (.* )?flush(all|db)\b/i, /^aws (.* )?delete-(table|db-\S+)/, /^gcloud (.* )?(sql|firestore|spanner|bigtable) (.* )?delete\b/, /^az (sql|mysql|postgres|mariadb|cosmosdb)\b(.* )?delete\b/,
 ];
 const BASE_MODIFIEE = [
   /^prisma (.* )?(migrate (deploy|dev|resolve)|db (push|execute|seed))\b/, /^typeorm (.* )?(migration:(run|revert)|schema:sync)\b/, /^sequelize (.* )?db:(migrate(?!:status)|seed)/, /^knex (.* )?(migrate:(latest|up|down|rollback|unlock)|seed:run)\b/,
-  /^drizzle-kit (push|migrate|drop)\b/, /^(\S+ )?(rails|rake) (.* )?db:(migrate(?!:status)|rollback|seed|setup|prepare)/, /^(\S+ )?(\S*\/)?artisan (migrate(?!:(status|install))|db:seed)/, /\bmanage\.py (migrate|loaddata)\b/, /\balembic (.* )?(upgrade|downgrade|stamp)\b/,
+  /^drizzle-kit (push|migrate|drop)\b/, /^(\S+ )?(rails|rake) (.* )?db:(migrate(?!:status)|rollback|seed|setup|prepare)/, /^(\S+ )?(\S*\/)?artisan (migrate(?!:(status|install))|db:seed)/, /(\bmanage\.py|^django(-admin)?) (migrate|loaddata)\b/, /^(alembic|flask db) (.* )?(upgrade|downgrade|stamp)\b/, /^dotnet ef database update\b/, /^mix ecto\.(migrate|rollback|setup)\b/, /^wrangler (.* )?d1 migrations apply\b/,
   /^flyway (.* )?(migrate|undo|repair|baseline)\b/, /^liquibase (.* )?(update|rollback)/, /^supabase (.* )?(db push|migration (up|repair))\b/, /^(dbmate|goose|migrate) (.* )?(up|down|migrate|rollback|redo|reset|goto|force)\b/, /\bdoctrine:(migrations:(migrate|execute)|schema:update)\b/,
   /^(createdb|pg_restore|mongorestore|mysqlimport)\b/,
 ];
 const DEPLOIE = [
-  /^(firebase|netlify|fly|flyctl|cdk|sam|serverless|sls|wrangler|eb|convex|railway|gcloud|az|supabase|cap|kamal|make|gmake|just|task|rake|gradle|gradlew|mvn|mvnw|ant|turbo|nx|lerna|fastlane|eas|ng|docker stack) ([^ ]+ )*?([^ :_-]+[:_-])?deploy([:_-][^ ]*)?( |$)/,
-  /^(railway up|wrangler publish|amplify (push|publish)|pulumi (up|update|destroy)|(cdk|sam|serverless|sls) (destroy|remove|delete)|eas (submit|update)|surge|gh-pages|heroku container:release|aws s3 (sync|rm|mv|cp))\b/,
-  /^aws (.* )?(cloudformation (deploy|delete-stack)|deploy create-deployment|ecs update-service|lambda update-function-code)\b/,
+  /^(firebase|netlify|fly|flyctl|cdk|sam|serverless|sls|wrangler|eb|convex|railway|supabase|cap|kamal|gradle|gradlew|mvn|mvnw|ant|turbo|nx|lerna|fastlane|eas|ng|docker stack) ([^ ]+ )*?([^ :_-]+[:_-])?deploy([:_-][^ ]*)?( |$)/,
+  /^(railway up|amplify push|pulumi (up|update|destroy)|(cdk|sam|serverless|sls) (destroy|remove|delete)|eas (submit|update)|surge|gh-pages|heroku container:release)\b/,
   /^(terraform|tofu|terragrunt) (run-all )?(apply|destroy|import|taint|untaint|state (rm|mv|push))\b/, /^helm (install|upgrade|uninstall|delete|rollback)\b/,
-  /^(npm|pnpm|yarn|bun|cargo|yarn npm) publish\b/, /^(twine upload|gem push|docker (image )?push|docker compose push)\b/,
+  /^(twine upload|gem push|dotnet nuget push|docker (image )?push|docker compose push)\b/,
+  /^gh workflow run (.*[-_. /])?(deploy|release|publish|prod)/i,
 ];
+// Règle générale : `deploy` ou `publish` en sous-commande, sauf pour les programmes dont les arguments sont des noms, des textes ou des chemins.
+const SOUS_COMMANDE = /^([\w.-]+:)?deploy(:[\w:.-]+)?$|^publish$/;
+const ARGUMENTS_LIBRES = parmi('git gh glab docker kubectl oc aws gcloud az terraform tofu terragrunt helm npm pnpm yarn bun npx pip pip3 brew apt apt-get dotnet make gmake just task rake cd cp mv rm rmdir mkdir touch ln tar zip unzip rsync scp ssh open xdg-open code vim vi nvim nano emacs eslint prettier biome stylelint tsc jest vitest mocha pytest ruff black mypy flake8 shellcheck playwright cypress sed awk tee xargs find diff cat less more head tail bat grep egrep fgrep rg ag ack jq yq wc sort uniq cut file echo printf ls dir tree stat test [ [[ which type man du basename dirname realpath readlink export set unset alias local declare read return exit kill sleep ps chmod chown');
+
+// aws, gcloud, az : le premier verbe rencontré décide. Les valeurs d'options et la configuration locale ne comptent pas.
+const NUAGE_DRAPEAU = /^(--(quiet|no-\S+|yes|async|debug|verbose|only-show-errors)|-q|-y)$/;
+const NUAGE_LIT = /^(list|describe|get|head|show|ls|lookup|batch-get|tail|read|search|scan|query|filter|help|wait|validate|check|print|presign)(-|$)/;
+const NUAGE_CHANGE = /^(delete|terminate|update|create|put|modify|remove|destroy|deploy|redeploy|undeploy|set|unset|add|attach|detach|associate|disassociate|start|stop|restart|reboot|run-instances|run-task|scale|resize|promote|rollback|reset|restore|import|register|deregister|purge|enable|disable|invoke|publish|send|apply|patch|replace|move|migrate|submit|up|swap|batch-write|batch-delete|authorize|revoke|tag|untag|upload|rm|mv|cp|sync|execute|failover|cancel)(-|$)/;
+const NUAGE_LOCAL = /^(aws (configure|sso|eks update-kubeconfig)|gcloud (config|auth|components|init)|az (login|logout|account|config|configure|extension|upgrade))\b/;
+function changeNuage(nom, args) {
+  const mots = args.filter((a, i) => !a.startsWith('-') && (!/^--?\w[^=]*$/.test(args[i - 1] ?? '') || NUAGE_DRAPEAU.test(args[i - 1])));
+  if (NUAGE_LOCAL.test([nom, ...mots].join(' '))) return false;
+  const verbe = mots.slice(nom === 'aws' ? 1 : 0, 8).find((m) => NUAGE_LIT.test(m) || NUAGE_CHANGE.test(m)); // aws : le premier mot est le service
+  return verbe !== undefined && !NUAGE_LIT.test(verbe);
+}
+
+// make, just, task, rake : la recette n'est pas lue, seul le nom de la cible est jugé.
+const CIBLE_VALEUR = parmi('-C --directory -f --file --makefile -I -d --dir -t --taskfile --justfile --working-directory');
+const MOT_BASE = /(^|[^a-z])(db|bdd|base|databases?|postgres(ql)?|pg|mysql|mariadb|sqlite|mongo(db)?|redis|schema|prisma)(?![a-z])|db(?![a-z])|(^|[^a-z])db(?=drop|reset|migrate|seed)/;
+export function classerCibles(nom, args) {
+  if (!/^(make|gmake|just|task|rake)$/.test(nom) || args.some((a) => /^(-n|--dry-run|--just-print|--list|--summary)$/.test(a))) return [];
+  const cibles = args.filter((a, i) => !a.startsWith('-') && !a.includes('=') && !CIBLE_VALEUR(args[i - 1])).map((c) => c.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase());
+  const quoi = `cible ${nom} dont le nom annonce`;
+  return cibles.flatMap((c) => [
+    ...(/deploy|release|publish|(^|[^a-z])prod(uction)?(?![a-z])/.test(c) ? [['deploiement', `${quoi} un déploiement ou une publication`]] : []),
+    ...(/push/.test(c) ? [['push', `${quoi} un envoi`]] : []),
+    ...(MOT_BASE.test(c) && /drop|reset/.test(c) ? [['base-suppression', `${quoi} une remise à zéro de la base`]] : []),
+    ...(MOT_BASE.test(c) && /migrate|seed/.test(c) ? [['base-modification', `${quoi} une modification de la base`]] : []),
+  ]);
+}
+
 const KUBECTL = parmi('apply create delete replace patch scale autoscale edit set drain cordon uncordon taint annotate label expose run');
 const VERCEL_LECTURE = parmi('dev build env ls list link logs login logout whoami inspect pull project projects teams switch help domains dns certs git init');
 const KUBECTL_VALEUR = parmi('-n --namespace --context --kubeconfig --cluster --user -s --server');
@@ -99,9 +130,15 @@ function deploie(nom, args, signature, positionnels) {
     const [verbe, objet] = args.slice(finOptions(args, KUBECTL_VALEUR));
     return KUBECTL(verbe) || (verbe === 'rollout' && /^(restart|undo|pause|resume)$/.test(objet));
   }
-  // Exécution d'un fichier nommé deploy : ./deploy.sh, bash scripts/deploy-prod.sh
+  // Exécution d'un fichier nommé deploy : ./deploy.sh, bash scripts/deploy-prod.sh, bun run scripts/deploy.ts
   if (FICHIER_DEPLOIEMENT.test(nom)) return true;
-  if ((INTERPRETES.test(nom) || nom === 'source' || nom === '.') && FICHIER_DEPLOIEMENT.test((positionnels[0] ?? '').split(/[\\/]/).at(-1)) && !/\s/.test(positionnels[0])) return true;
+  const fichier = positionnels[positionnels[0] === 'run' ? 1 : 0] ?? '';
+  if ((INTERPRETES.test(nom) || nom === 'source' || nom === '.') && FICHIER_DEPLOIEMENT.test(fichier.split(/[\\/]/).at(-1)) && !/\s/.test(fichier)) return true;
+  if (/^(aws|gcloud|az)$/.test(nom)) return changeNuage(nom, args);
+  if (nom === 'ansible-playbook') return !args.some((a) => /^(-C|--check|--syntax-check|--list-\w+|--version)$/.test(a));
+  if (/^(npm|pnpm|yarn|bun)$/.test(nom)) return positionnels[0] === 'publish' || (nom === 'yarn' && positionnels[1] === 'publish');
+  if (signature.startsWith('docker ') && /^docker (compose |buildx |image )?(build|bake)\b/.test(signature) && args.some((a) => /^--push(=true)?$/.test(a))) return true;
+  if (!ARGUMENTS_LIBRES(nom) && args.filter((a) => !a.startsWith('-')).slice(0, 2).some((m) => SOUS_COMMANDE.test(m) && !/^-/.test(args[args.indexOf(m) - 1] ?? ''))) return true;
   return DEPLOIE.some((r) => r.test(signature));
 }
 
@@ -124,6 +161,7 @@ export function classer(nom, args, appel, entreeFichier) {
   const base = docker ? ['docker', ...(docker.compose ? ['compose'] : []), docker.sous, ...docker.reste] : [nom, ...args];
   const positionnels = base.slice(1).filter((a) => !a.startsWith('-')).slice(0, 12);
   const signature = [base[0], ...positionnels].join(' ').slice(0, 400);
+  if (/^wrangler (.* )?d1 execute\b/.test(signature)) { const r = classerSql(nom, args, appel, entreeFichier); if (r) return [r]; }
   const resultat = [];
   const options = (...tests) => args.some((a) => tests.some((t) => t(a)));
   const longue = (option) => (a) => a === option || a.startsWith(`${option}=`);

@@ -130,3 +130,40 @@ export function fichiersModifies(nom, argsRecus, entree = '') {
   return fichiersCites(nom, args);
 }
 export const deplaceSesSources = DEPLACEMENTS;
+
+// --- Clés affichées par une variable ---
+
+const SEGMENT_SECRET = parmi('key keys apikey token secret secrets password passwd passphrase pass pwd mdp credential credentials');
+const SUFFIXE_ANODIN = parmi('file path dir count length size');
+// Comparaison par segment : API_KEY et apiKey, pas MONKEY ni KEYBOARD_LAYOUT.
+export function nomDeCle(nom) {
+  const segments = nom.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase().split(/[_\d]+/).filter(Boolean);
+  if (/^(keys?|PWD|pwd)$/.test(nom) || SUFFIXE_ANODIN(segments.at(-1))) return false; // boucle « for key in », dossier courant
+  return segments.some((s) => SEGMENT_SECRET(s));
+}
+
+// Nom de la variable de clé qu'un programme d'affichage montrerait, ou null. ${#CLE} et ${CLE:+x} ne montrent pas la valeur.
+export function cleAffichee(nom, args) {
+  if (nom === 'printenv') { const noms = args.filter((a) => !a.startsWith('-')); return noms.find(nomDeCle) ?? null; }
+  if (!/^(echo|printf|write-output|write-host)$/.test(nom)) return null;
+  for (const a of args) {
+    for (const [, env, simple, entre, suite] of a.matchAll(/\$(?:env:(\w+)|([A-Za-z_]\w*)|\{!?([A-Za-z_]\w*)([^}]*)\})/gi)) {
+      const variable = env ?? simple ?? entre;
+      if (nomDeCle(variable) && !/^:?\+/.test(suite ?? '')) return variable;
+    }
+  }
+  return null;
+}
+// Programme qui consomme une clé sur son entrée sans la montrer : docker login --password-stdin
+export const consommeCle = (args) => args.some((a) => /^--([\w-]*stdin|with-token)$/.test(a));
+
+// --- Programmes qui ne font que lire ou afficher ---
+
+const AFFICHEURS = parmi('cat less more head tail bat grep egrep fgrep zgrep rg ag ack jq wc file diff cmp sort uniq cut nl tac echo printf write-output write-host ls dir tree stat test [ [[ basename dirname realpath readlink du which type where man get-content gc select-string findstr');
+const GIT_LECTURE = parmi('commit log grep show diff status blame ls-files add tag shortlog');
+export function neFaitQueLire(nom, args) {
+  if (nom === 'git') return GIT_LECTURE(lireGit(args).sous);
+  if (nom === 'find') return !args.some((a) => /^-(exec|execdir|ok|okdir|delete|fprint)/.test(a));
+  if (/^g?sed$/.test(nom)) return !args.some((a) => EN_PLACE.test(a));
+  return AFFICHEURS(nom);
+}

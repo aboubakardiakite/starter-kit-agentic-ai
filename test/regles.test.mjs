@@ -290,6 +290,78 @@ test('scripts shell du projet : leur contenu est jugé', () => {
   assert.doesNotMatch(juger('bash lien.sh', { r }).raison, /dehors/);
 });
 
+test('git checkout d’un fichier : ses modifications seraient perdues', () => {
+  tous('demander', 'suppression', ['git checkout src/a.js', 'git checkout HEAD src/a.js', 'git checkout src', 'git checkout main src/a.js package.json', 'cd src && git checkout a.js', 'git -C src checkout a.js', "git checkout 'src/*.js'", 'git checkout -q src/a.js']);
+  tous('autoriser', undefined, ['git checkout main', 'git checkout deploy', 'git checkout -b src', 'git checkout -B src origin/main', 'git checkout -t origin/x', 'git checkout v1.2.3', 'git checkout -', 'git checkout --orphan src']);
+});
+
+test('déploiement et nuage : règles générales', () => {
+  tous('demander', 'deploiement', [
+    'npx sst deploy --stage production', 'ansible-playbook deploy.yml', 'ansible-playbook site.yml', 'gh workflow run deploy.yml', 'docker build --push .', 'docker buildx build --push .', 'npx changeset publish', 'npx lerna publish', 'python -m twine upload dist/*', 'deno task deploy', 'bun run scripts/deploy.ts', 'node scripts/deploy.js', 'npx outil-inconnu deploy', 'outil env deploy', 'poetry publish',
+    'gcloud run services delete x', 'gcloud run services update x', 'gcloud projects delete x', 'gcloud --project p compute instances create x', 'az group delete -n x', 'az webapp up', 'az webapp up -n x', 'aws ec2 terminate-instances', 'aws --profile p ec2 terminate-instances --instance-ids i', 'aws logs delete-log-group --log-group-name x', 'aws s3api delete-bucket --bucket x', 'aws lambda update-function-code',
+  ]);
+  tous('autoriser', undefined, [
+    'grep deploy', 'grep -rn deploy src', 'cat deploy.md', 'git log --grep deploy', 'git checkout deploy', 'npm install deploy-x', 'npm install deploy', 'yarn add deploy', 'mkdir deploy', 'cp -r src deploy', 'ls deploy', 'vim deploy', 'npx eslint deploy', 'npx prettier --check deploy', 'pytest deploy', 'kubectl get deploy', 'docker build -t deploy .', 'docker build .',
+    'aws s3 ls', 'aws s3 ls --profile deploy', 'aws deploy list-deployments', 'aws ec2 describe-instances', 'aws logs tail x', 'aws lambda get-function --function-name update-x', 'aws eks update-kubeconfig --name x', 'aws configure set region x', 'aws sts get-caller-identity',
+    'gcloud run services list', 'gcloud run services describe update', 'gcloud projects list', 'gcloud config set project x', 'gcloud auth login', 'gcloud components update', 'az group list', 'az vm show -n delete', 'az account set -s x', 'az login', 'ansible-playbook site.yml --check', 'ansible-playbook deploy.yml --syntax-check', 'gh workflow run tests.yml', 'gh workflow list', 'dotnet publish -c Release', 'npx changeset', 'npx lerna run build', 'deno task dev', 'bun run scripts/seo.ts', 'python -m http.server', 'python -m json.tool package.json',
+  ]);
+});
+
+test('bases de données : autres outils', () => {
+  tous('bloquer', 'base-suppression', ['dotnet ef database drop --force', 'mix ecto.reset', 'mix ecto.drop', 'python -m django flush', 'django-admin flush', 'wrangler d1 execute db --command "DROP TABLE x"', 'npx wrangler d1 execute db --command="DROP TABLE x"', 'mongo --eval "db.dropDatabase()"', 'aws rds delete-db-instance --db-instance-identifier x', 'az sql db delete -n x', 'gcloud sql databases delete x', 'gcloud firestore databases delete']);
+  tous('demander', 'base-modification', ['flask db upgrade', 'dotnet ef database update', 'mix ecto.migrate', 'python -m django migrate', 'wrangler d1 execute db --file x.sql', 'wrangler d1 migrations apply db', 'python -m flask db upgrade']);
+  tous('autoriser', undefined, ['dotnet ef migrations list', 'mix test', 'flask run', 'python -m django --version', 'wrangler d1 execute db --command "SELECT 1"', 'wrangler d1 list', 'wrangler dev', 'mongo --eval "db.x.find()"']);
+});
+
+test('clé affichée par une variable', () => {
+  tous('bloquer', 'secrets', [
+    'echo $OPENAI_API_KEY', 'echo "$STRIPE_SECRET_KEY"', 'echo $STRIPE_SECRET_KEY | head -c 8', 'echo ${API_KEY}', 'echo "${API_KEY:0:4}"', 'printf "%s" "$DB_PASSWORD"', 'echo "clé : $GITHUB_TOKEN"', 'echo $apiKey', 'bash -c \'echo $API_KEY\'', 'Write-Output $env:OPENAI_API_KEY', 'echo $API_KEY > cle.txt', 'echo $GH_TOKEN | base64',
+    'printenv', 'printenv OPENAI_API_KEY', 'printenv PATH DB_PASSWORD', 'printenv -0', 'env', 'docker exec c printenv API_KEY',
+  ]);
+  tous('autoriser', undefined, [
+    'printenv PATH', 'printenv HOME', 'printenv NODE_ENV', 'printenv KEYBOARD_LAYOUT', 'echo $MONKEY', 'echo "$KEYBOARD_LAYOUT"', 'echo $PATH $HOME $PWD $OLDPWD', 'echo $MAX_TOKENS', '[ -n "$API_KEY" ]', '[ -n "$API_KEY" ] && echo présente', 'echo ${#API_KEY}', 'echo "${API_KEY:+présente}"', 'test -z "$API_KEY"', '[[ -z $API_KEY ]] || echo oui',
+    'curl -H "Authorization: Bearer $TOKEN" https://x.fr', 'API_KEY=x node a.js', 'node a.js --token "$TOKEN"', 'echo "$GH_TOKEN" | gh auth login --with-token', 'echo "$TOKEN" | docker login -u x --password-stdin', 'for key in a b; do echo $key; done', 'echo API_KEY', 'echo "$KEY_PATH"',
+  ]);
+  assert.ok(!juger('echo prefixe-abc123-$API_KEY').raison.includes('abc123'));
+});
+
+test('préambules courants des scripts', () => {
+  const r = projet({
+    'package.json': JSON.stringify({ scripts: { test: 'jest', build: 'rm -rf dist && tsc', x: 'git push -f' } }),
+    'outils/racine.sh': 'ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"; npm test',
+    'outils/dossier.sh': '#!/bin/bash\nSCRIPT_DIR="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"\nPROJET=$(cd "$SCRIPT_DIR/.."; pwd -P)\ncd "${PROJET}"\nnpm run build\nrm -rf "$PROJET/dist"',
+    'outils/mal.sh': 'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$ROOT"\nrm -rf ../autre',
+    'outils/tout.sh': 'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\nrm -rf "$ROOT"',
+    'outils/deux.sh': 'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\nROOT=$1\ncd "$ROOT"\nnpm test',
+  });
+  tous('autoriser', undefined, ['bash outils/racine.sh', './outils/dossier.sh', 'cd outils && ./racine.sh', 'cd "$(git rev-parse --show-toplevel)" && npm run build', 'cd $(git rev-parse --show-toplevel) && rm -rf dist', 'cd src && cd "$(git rev-parse --show-toplevel)" && npm test'], { r });
+  tous('bloquer', undefined, ['bash outils/mal.sh', 'bash outils/tout.sh', 'cd "$(git rev-parse --show-toplevel)" && npm run x', 'rm -rf "$(git rev-parse --show-toplevel)"', 'D=$(cd src && pwd); rm -rf ../autre'], { r });
+  tous('demander', undefined, ['bash outils/deux.sh', 'cd "$AILLEURS" && npm test', '[ -n "$D" ] || D=/tmp/x; rm -rf "$D"', 'if [ -f x ]; then ls; D=/etc/x; fi; rm -rf "$D"'], { r });
+  assert.match(juger('cd "$AILLEURS" && npm test', { r }).raison, /dossier courant/i);
+  assert.doesNotMatch(juger('cd "$AILLEURS" && npm test', { r }).raison, /introuvable/);
+});
+
+test('commande douteuse : les motifs cherchés et les textes affichés ne comptent pas', () => {
+  tous('autoriser', undefined, [
+    'find . -name "*.ts" | xargs grep -l "deploy"', 'git ls-files | xargs grep -l "\\.env"', 'for f in src/*.ts; do grep -n "push(" "$f"; done', 'F=src/a.js; grep push $F', 'N=5; tail -$N logs/deploy.log', 'MSG="fix push"; git commit -m "$MSG"',
+    'X=1; echo "push $X"', 'F=a; git log --grep push -- $F', 'find . -name "*deploy*" | xargs wc -l', 'F=a; grep drop $F 2>/dev/null | head',
+  ]);
+  tous('demander', undefined, [
+    'eval "$X git push"', '"$X" firebase deploy', 'f=.env; cat $f', 'cat {a,.env}', 'X=push; git $X', 'X="git push"; $X', 'X="git push"; eval "$X"', 'grep push a; "$X" git push', 'printf "$A push" | xargs git', 'find . | xargs rm', 'find . -name .env | xargs cat', 'git ls-files .env | xargs cat', 'ls .env* | xargs cat', 'F=.env; grep push $F', 'grep push "non fermé', 'A=x; find . -name "$A" -exec sh -c "$B push" \\;',
+  ]);
+});
+
+test('cibles de make, just, task et rake jugées sur leur nom', () => {
+  tous('demander', 'deploiement', ['make deploy', 'make deploy-prod', 'make release', 'make prod', 'just publish', 'task app:deploy', 'make -C infra deploy', 'make build deploy', 'make -j4 deploy']);
+  tous('demander', 'push', ['make push', 'just docker-push']);
+  tous('demander', 'base-suppression', ['make reset-db', 'make db-drop', 'just reset_database', 'task db:reset', 'make resetdb', 'make resetDb']);
+  tous('demander', 'base-modification', ['make db-migrate', 'make seed-db', 'task db:seed']);
+  tous('autoriser', undefined, ['make', 'make build', 'make test', 'make clean', 'make reset', 'make products', 'make db-start', 'make test ENV=prod', 'make -n deploy', 'just --list', 'make -f deploy.mk test']);
+  tous('bloquer', 'base-suppression', ['rake db:drop']);
+  const p = politique(); p.familles['base-suppression'] = 'autoriser';
+  assert.equal(juger('make reset-db', { p }).niveau, 'autoriser');
+});
+
 test('décision rapide, même sur une commande énorme', () => {
   const longues = ['npm run build', `git add ${'src/a.js '.repeat(3000)}`, `rm -rf ${'dist/a '.repeat(3000)}`, `${'cd a;'.repeat(300)}rm -rf dist`, `npx ${'x '.repeat(20000)}`, 'npm run build;'.repeat(300), `echo ${'a'.repeat(100000)}`, `node -e "${"'".repeat(50000)}"`, `make ${'a-'.repeat(20000)}`, `make ${'a '.repeat(20000)}`, `cat ${'*a'.repeat(2000)}`, `psql <<EOF\n${' \n'.repeat(90000)}EOF`, `psql -c "${'update '.repeat(20000)}"`, `rm ${Array.from({ length: 5000 }, (_, i) => `f${i}`).join(' ')}`];
   for (const c of longues) {
