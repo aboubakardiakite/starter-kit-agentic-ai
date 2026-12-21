@@ -43,7 +43,7 @@ function npx(args) {
 }
 
 // Rend { avant: mots propres au lanceur, texte: commande lancée, distant } ou null si rien n'est lancé.
-// distant : la commande s'exécute dans un conteneur ou sur une autre machine.
+// distant : la commande s'exécute dans un conteneur ou sur une autre machine ; machine : seulement sur une autre machine.
 export function deballer(nom, args, entree = '') {
   if (nom === 'npx' || nom === 'bunx' || nom === 'pnpx') return npx(args);
   if (/^(npm|pnpm|yarn|bun)$/.test(nom)) {
@@ -69,7 +69,7 @@ export function deballer(nom, args, entree = '') {
     let i = finOptions(args, sshValeur) + 1;
     i += finOptions(args.slice(i), sshValeur); // options après l'hôte
     // ssh joint les mots, l'autre machine les relit ; sans commande, elle lit l'entrée.
-    return { avant: args.slice(0, i), texte: args.slice(i).join(' ') || entree, distant: true };
+    return { avant: args.slice(0, i), texte: args.slice(i).join(' ') || entree, distant: true, machine: true };
   }
   if (nom === 'su' || nom === 'fish') {
     const script = scriptDonne(args);
@@ -190,4 +190,58 @@ export function contenuScript(scripts, nom, suite) {
   if (!noms.length) return null;
   const lire = (n) => (Object.hasOwn(scripts, n) && typeof scripts[n] === 'string' ? [scripts[n]] : []);
   return noms.flatMap((n) => [...lire(`pre${n}`), ...lire(n).map((t) => [t, ...suite.map(citer)].join(' ')), ...lire(`post${n}`)]);
+}
+
+// --- Scripts shell ---
+
+const OCTETS_MAX = 256 * 1024;
+
+// Fichier lancé par un shell ou par source : { fichier, suite, source }, ou null.
+export function lireShell(nom, args) {
+  if (nom === 'source' || nom === '.') return args[0] ? { fichier: args[0], suite: args.slice(1), source: true } : null;
+  if (!/^(bash|sh|zsh|dash|ksh|ash)$/.test(nom)) return null;
+  let i = 0;
+  for (; i < args.length && /^[-+]./.test(args[i]); i += 1) {
+    if (args[i] === '--') { i += 1; break; }
+    if (/^-(login|noprofile|norc|posix|restricted|verbose)$/.test(args[i])) continue; // bash accepte un seul tiret
+    if (/^--(version|help)$/.test(args[i]) || /^-[a-zA-Z]*[cns]/.test(args[i])) return null; // -n vérifie sans exécuter
+    if (/^[-+][a-zA-Z]*[oO]$|^--(rcfile|init-file|emulate)$/.test(args[i])) i += 1;
+  }
+  return args[i] && args[i] !== '-' ? { fichier: args[i], suite: args.slice(i + 1), source: false } : null;
+}
+
+// Contenu d'un script. null s'il est absent, trop grand ou illisible. shebang : seulement si sa première ligne désigne un shell, sinon undefined.
+export function lireTexteScript(fichier, shebang) {
+  try {
+    const etat = fs.statSync(fichier);
+    if (shebang) {
+      if (!etat.isFile()) return undefined;
+      const tampon = Buffer.alloc(128); const d = fs.openSync(fichier, 'r');
+      try { fs.readSync(d, tampon, 0, 128, 0); } finally { fs.closeSync(d); }
+      if (!/^#!\s*\S*?(\/env\s+(-S\s+)?(\S*\/)?|\/)(ba|z|da)?sh(\s|$)/.test(tampon.toString('latin1').replace(/\0+$/, ''))) return undefined;
+    }
+    if (!etat.isFile() || etat.size > OCTETS_MAX) return null;
+    const texte = fs.readFileSync(fichier, 'utf8');
+    return texte.includes('\0') ? null : texte;
+  } catch { return null; }
+}
+
+// Remplace $(dirname "$0") par le dossier du script. Lu par source, $0 désigne le shell : seul BASH_SOURCE compte.
+export function situer(texte, dossier, source) {
+  if (!/^[\w./@+:-]+$/.test(dossier)) return texte; // un espace changerait le découpage
+  const nom = `${source ? '' : '\\$0|\\$\\{0\\}|'}\\$BASH_SOURCE|\\$\\{BASH_SOURCE(?:\\[0\\])?\\}`;
+  return texte.replace(new RegExp(`\\$\\(\\s*dirname\\s+(?:--\\s+)?(?:"(?:${nom})"|(?:${nom}))\\s*\\)`, 'g'), dossier);
+}
+
+// Le découpage ne garde que le nom des programmes. Cherche dans le texte les chemins écrits : nom → { './x.sh', … }
+export function cheminsEcrits(texte) {
+  const trouves = new Map();
+  for (const [, simple, double, nu] of texte.matchAll(/'([^']*)'|"([^"]*)"|((?:\\[\s\S]|[^\s;&|()<>'"`\\])+)/g)) {
+    const mot = simple ?? double ?? nu.replace(/\\([\s\S])/g, '$1');
+    if (!mot.includes('/') || mot.length > 4096) continue;
+    const nom = mot.split('/').at(-1).toLowerCase();
+    if (!trouves.has(nom)) trouves.set(nom, new Set());
+    trouves.get(nom).add(mot);
+  }
+  return trouves;
 }

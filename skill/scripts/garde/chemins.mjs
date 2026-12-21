@@ -22,6 +22,8 @@ export function nomSecret(chemin) {
   return (NOM_SECRET.test(nom) && !NOM_MODELE.test(nom)) || CHEMIN_SECRET.test(c);
 }
 
+export const nomModele = (chemin) => NOM_MODELE.test(barres(chemin).split('/').at(-1));
+
 const PROTEGES = ['.agentkit/politique.json', '.agentkit/garde', '.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', '.github/hooks', '.github/copilot/settings.json'];
 const contient = (dossier, chemin) => chemin === dossier || chemin.startsWith(`${dossier}/`);
 
@@ -55,6 +57,8 @@ const etranger = (abs) => !WINDOWS && ABSOLU_WINDOWS.test(abs);
 
 const etat = (abs) => { try { return fs.lstatSync(abs, { throwIfNoEntry: false }); } catch { return undefined; } };
 
+export const existe = (abs) => etat(abs) !== undefined;
+
 // Suit les liens symboliques, même quand la cible n'existe pas encore. connus : réponses déjà calculées pour la même décision.
 export function reel(abs, connus = new Map(), liens = 0) {
   if (etranger(abs)) return abs;
@@ -77,6 +81,9 @@ export function relatif(racine, abs) {
   const r = path.relative(racine, abs);
   return r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r) ? null : r.split(path.sep).join('/');
 }
+
+// Racine, dossier personnel (celui-ci ou un nom habituel ailleurs), ou un dossier qui les contient.
+export const estRacineOuMaison = (abs) => relatif(abs, os.homedir()) !== null || /^\/(root|(home|Users)(\/[^/]+)?)$/.test(abs);
 
 // Strictement dans un dossier temporaire du système. Si le projet y est aussi, ses voisins peuvent être d'autres projets : non.
 export function estTemporaire(racine, abs) {

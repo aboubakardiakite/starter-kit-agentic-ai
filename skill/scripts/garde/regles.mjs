@@ -1,12 +1,13 @@
 // Décide pour une action d'une IA : autoriser, demander ou bloquer. Rien n'est exécuté, aucun fichier de secrets n'est ouvert.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
-import { developper, dossierRegenerable, entreeReelle, estIgnoreParGit, estMotif, estProtege, estTemporaire, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
+import { developper, dossierRegenerable, entreeReelle, estIgnoreParGit, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { INTERPRETES, classer, lireGit, parmi } from './programmes.mjs';
-import { deplaceSesSources, fichiersCites, fichiersModifies, lireFind } from './contenus.mjs';
-import { citer, contenuScript, deballer, designe, lirePaquet, lireScript, listerPaquets } from './lanceurs.mjs';
+import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind } from './contenus.mjs';
+import { cheminsEcrits, citer, contenuScript, deballer, designe, lirePaquet, lireScript, lireShell, lireTexteScript, listerPaquets, situer } from './lanceurs.mjs';
 
 const commande = (texte) => ({ type: 'commande', texte });
 /** @type {{ id: string, titre: string, defaut: string, exemple: object }[]} */
@@ -42,6 +43,7 @@ const DOSSIERS_MAX = 32;
 const APPELS_MAX = 20_000;
 const FICHIERS_MAX = 2000;
 const GIT_MAX = 10; // appels à git check-ignore
+const CARACTERES_MAX = 600_000; // scripts shell lus
 const LECTURES_MAX = 1000; // dossiers lus pour développer les motifs
 
 // Commande douteuse : un de ces mots suffit pour demander, si la famille est active.
@@ -50,7 +52,7 @@ const MOTS_SENSIBLES = [
   [/deploy/i, ['deploiement']], [/(?<!\w)\.env/i, ['secrets']], [/\.agentkit[\\/]+(politique|garde)|\.(claude[\\/]+settings|codex[\\/]+(hooks|config)|github[\\/]+(hooks|copilot))/i, ['protection']],
 ];
 
-const CHANGE_DOSSIER = parmi('cd chdir pushd set-location sl push-location');
+const CHANGE_DOSSIER = parmi('cd chdir pushd popd set-location sl push-location');
 const SUPPRIME = parmi('rm rmdir unlink shred srm rimraf del erase rd remove-item ri truncate');
 const AFFICHE_ENV = parmi('get-childitem gci dir ls get-item gi');
 const NOM_DEPLOIEMENT = /(^|[:_-])deploy([:_-]|$)/i;
@@ -61,7 +63,9 @@ const plier = process.platform === 'linux' ? (x) => x : (x) => x.toLowerCase(); 
 
 /**
  * Contexte d'un texte jugé :
- * dossiers : dossiers courants possibles ; inconnu : le dossier courant peut aussi être ailleurs ; distant : conteneur ou autre machine ;
+ * principal : dernier dossier courant connu, il décide ; dossiers : les autres possibles, qui font au plus demander ;
+ * inconnu : le dossier courant peut aussi être ailleurs ; distant : conteneur ou autre machine ; machine : autre machine seulement ;
+ * scripts, lanceurs : profondeur ; parametres : arguments reçus par le script jugé ;
  * find : points de départ du dernier find, que `{}` représente.
  */
 class Juge {
@@ -70,8 +74,9 @@ class Juge {
     const absolue = path.resolve(racine);
     this.racine = reel(absolue); this.racines = [...new Set([this.racine, absolue])];
     this.verdict = { niveau: 'autoriser', famille: null, raison: '' };
-    this.scripts = new Set(); this.fichiers = new Set(); this.regenerables = new Map(); this.liens = new Map();
-    this.appels = 0; this.budget = { lectures: LECTURES_MAX };
+    this.secondaire = false; // vrai pendant l'examen depuis un dossier qui n'est pas le principal
+    this.scripts = new Set(); this.ecrits = new Set(); this.paquets = new Map(); this.espaces = new Map(); this.fichiers = new Set(); this.regenerables = new Map(); this.liens = new Map();
+    this.appels = 0; this.budget = { lectures: LECTURES_MAX, caracteres: CARACTERES_MAX };
   }
 
   // --- Verdict ---
@@ -82,7 +87,8 @@ class Juge {
   }
 
   retenir(niveau, famille, raison) {
-    const n = Object.hasOwn(RANG, niveau) ? niveau : 'demander'; // niveau mal écrit : prudence
+    let n = Object.hasOwn(RANG, niveau) ? niveau : 'demander'; // niveau mal écrit : prudence
+    if (this.secondaire && n === 'bloquer') n = 'demander';
     if (RANG[n] > RANG[this.verdict.niveau]) this.verdict = { niveau: n, famille, raison };
   }
 
@@ -101,27 +107,37 @@ class Juge {
 
   relatifs(formes) { return [...new Set(this.racines.flatMap((r) => formes.map((f) => relatif(r, f))).filter((r) => r !== null))]; }
 
-  possibles(ctx) { return ctx.inconnu ? [...ctx.dossiers, null] : [...ctx.dossiers]; }
+  // Appelle action pour chaque dossier courant possible, le principal d'abord. null : dossier inconnu.
+  depuisChaque(ctx, action) {
+    const avant = this.secondaire;
+    for (const d of new Set([ctx.principal, ...ctx.dossiers, ...(ctx.inconnu ? [null] : [])])) {
+      this.secondaire = avant || d !== ctx.principal;
+      action(d);
+    }
+    this.secondaire = avant;
+  }
 
   // Secrets, chemins de la politique et fichiers protégés, pour un mot vu depuis chaque dossier possible.
-  examiner(mot, { ecrit = false, supprime = false }, ctx) {
-    for (const dossier of this.possibles(ctx)) {
-      const cle = [dossier, ecrit, supprime, ctx.distant, mot].join('\0');
-      if (this.fichiers.has(cle)) continue;
+  // creation : copie d'un modèle, admise si le fichier de secrets n'existe pas encore.
+  examiner(mot, { ecrit = false, supprime = false, creation = false }, ctx) {
+    this.depuisChaque(ctx, (dossier) => {
+      const cle = [dossier, ecrit, supprime, creation, ctx.distant, this.secondaire, mot].join('\0');
+      if (this.fichiers.has(cle)) return;
       this.fichiers.add(cle);
       if (this.fichiers.size > FICHIERS_MAX) { this.incertain('Commande qui cite trop de fichiers'); return; }
       const secret = () => this.signaler('secrets', `accès à un fichier de secrets (${nomAffiche(mot)})`);
       if (motifSecret(mot)) secret();
       const abs = resoudre(mot, dossier);
-      if (abs === null) { if (nomSecret(mot)) secret(); continue; }
+      if (abs === null) { if (nomSecret(mot)) secret(); return; }
       const cibles = [abs];
       if (estMotif(mot) && !ctx.distant) {
         cibles.push(...developper(abs, this.budget).slice(0, FICHIERS_MAX));
         if (this.budget.lectures <= 0) this.incertain('Motif de fichiers trop large');
       }
+      const nouveau = creation && !ctx.distant && !existe(abs);
       for (const cible of cibles) {
         const formes = [...new Set([cible, reel(cible, this.liens)])];
-        if (formes.some((f) => nomSecret(f) && !(this.estIgnore(f) && !ctx.distant))) secret();
+        if (!nouveau && formes.some((f) => nomSecret(f) && !(this.estIgnore(f) && !ctx.distant))) secret();
         const rels = this.relatifs(formes);
         for (const { motif, niveau } of this.politique.chemins ?? []) {
           const fixe = motif.split('*')[0].replace(/^\.\//, '');
@@ -130,7 +146,12 @@ class Juge {
         const protege = (ecrit || supprime) && rels.find((r) => estProtege(r, supprime));
         if (protege) this.signaler('protection', `modification de ${lisible(protege)}`);
       }
-    }
+    });
+  }
+
+  noterEcrit(mot, ctx) {
+    if (this.ecrits.size > FICHIERS_MAX) return;
+    this.depuisChaque(ctx, (d) => { const abs = resoudre(mot, d); if (abs !== null) this.ecrits.add(reel(abs, this.liens)); });
   }
 
   estIgnore(abs) { return this.relatifs([abs]).some((r) => (this.politique.secretsIgnores ?? []).some((s) => correspond(plier(s), plier(r)))); }
@@ -149,31 +170,38 @@ class Juge {
     const contenu = /(^|[\\/])(\*+|\.\*)[\\/]?$/.test(mot); // « dossier/* » vide le dossier
     const base = contenu ? mot.replace(/(\*+|\.\*)[\\/]?$/, '') || '.' : mot;
     const quoi = `suppression de ${lisible(mot)}`;
-    for (const dossier of this.possibles(ctx)) {
+    this.depuisChaque(ctx, (dossier) => {
       const abs = resoudre(base, dossier);
-      if (abs === null) { this.signaler('suppression', `${quoi}, dont l’emplacement est inconnu`); continue; }
+      if (abs === null) { this.signaler('suppression', `${quoi}, dont l’emplacement est inconnu`); return; }
+      if (ctx.distant) { // les dossiers d'ici ne disent rien de ceux de là-bas, sauf la racine et le dossier personnel
+        if (!filtre && estRacineOuMaison(abs)) this.signaler('suppression-hors-projet', `${quoi} dans un conteneur ou sur une autre machine`);
+        this.signaler('suppression', quoi);
+        return;
+      }
       const cible = contenu || /[\\/]$/.test(mot) ? reel(abs, this.liens) : entreeReelle(abs, this.liens);
       const rel = relatif(this.racine, cible);
-      if (rel === null ? ctx.distant || !estTemporaire(this.racine, cible) : rel === '' && !filtre) this.signaler('suppression-hors-projet', quoi);
-      if (rel && !ctx.distant && this.regenerable(rel)) continue;
+      if (rel === null ? !estTemporaire(this.racine, cible) : rel === '' && !filtre) this.signaler('suppression-hors-projet', quoi);
+      if (rel && this.regenerable(rel)) return;
       this.signaler('suppression', quoi);
-    }
+    });
   }
 
   // --- Commandes ---
 
+  // Rend le contexte à la fin du texte : un script lu par source peut changer le dossier courant.
   jugerTexte(texte, ctx) {
-    if (ctx.lanceurs > LANCEURS_MAX) { this.incertain('Commande qui en lance trop d’autres'); return; }
+    if (ctx.lanceurs > LANCEURS_MAX) { this.incertain('Commande qui en lance trop d’autres'); return ctx; }
     const { appels, douteux, incomplet } = decouper(texte);
     if (incomplet) this.incertain('Commande trop longue à analyser');
-    if (douteux) this.douter(`${texte}\n${appels.map((a) => a.mots.join(' ')).join('\n')}`);
-    const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
+    if (douteux) this.douter([texte.replace(/(^|\s)#[^'"\n]*$|^[ \t]*#.*$/gm, ''), ...appels.map((a) => a.mots.join(' ')), ctx.parametres].join('\n'));
+    const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, programmes: null, texte, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
     for (const appel of appels) {
-      if (this.verdict.niveau === 'bloquer') return; // rien de plus strict à trouver
+      if (this.verdict.niveau === 'bloquer') return interne; // rien de plus strict à trouver
       this.appels += 1;
-      if (this.appels > APPELS_MAX) { this.incertain('Commande trop longue à analyser'); return; }
+      if (this.appels > APPELS_MAX) { this.incertain('Commande trop longue à analyser'); return interne; }
       this.jugerAppel(appel, interne);
     }
+    return interne;
   }
 
   jugerAppel(appel, ctx) {
@@ -181,12 +209,15 @@ class Juge {
     if (/[$`]/.test(nom)) this.douter(appel.mots.join(' '));
     this.jugerMotifs(nom, args);
     // Une redirection ne dit pas son sens : sans « > » dans le texte, elle ne peut que lire.
-    for (const r of appel.redirections) this.examiner(r, { ecrit: ctx.ecrit }, ctx);
+    for (const r of appel.redirections) { this.examiner(r, { ecrit: ctx.ecrit }, ctx); if (ctx.ecrit) this.noterEcrit(r, ctx); }
     if (CHANGE_DOSSIER(nom)) { this.deplacer(nom, args, ctx); return; }
     const lance = deballer(nom, args, appel.entree);
     if (lance) {
       for (const f of fichiersCites(nom, lance.avant)) this.examiner(f, {}, ctx);
-      this.jugerTexte(this.avecEntree(lance.texte, appel, ctx), { ...ctx, lanceurs: ctx.lanceurs + 1, distant: ctx.distant || Boolean(lance.distant) });
+      this.jugerTexte(this.avecEntree(lance.texte, appel, ctx), {
+        ...ctx, lanceurs: ctx.lanceurs + 1, distant: ctx.distant || Boolean(lance.distant),
+        ...(lance.machine && { machine: true, principal: os.homedir(), dossiers: new Set(), inconnu: false, precedent: null }), // ssh arrive dans le dossier personnel
+      });
       return;
     }
     const script = lireScript(nom, args);
@@ -195,11 +226,17 @@ class Juge {
     for (const [famille, quoi] of classer(nom, args, appel, ctx.lit)) this.signaler(famille, quoi);
     this.jugerEnvironnement(nom, args);
     this.jugerSuppressions(nom, args, ctx);
-    const supprime = SUPPRIME(nom);
-    for (const f of fichiersCites(nom, args, appel.entree)) this.examiner(f, { supprime }, ctx);
-    for (const f of fichiersModifies(nom, args, appel.entree)) this.examiner(f, { ecrit: true, supprime: supprime || deplaceSesSources(nom) }, ctx);
+    const supprime = SUPPRIME(nom); const copie = creeDepuisModele(nom, args);
+    for (const f of fichiersCites(nom, args, appel.entree)) this.examiner(f, { supprime, creation: f === copie }, ctx);
+    for (const f of fichiersModifies(nom, args, appel.entree)) {
+      this.examiner(f, { ecrit: true, supprime: supprime || deplaceSesSources(nom), creation: f === copie }, ctx);
+      if (ecritFichier(nom)) this.noterEcrit(f, ctx);
+    }
+    const commandeSsh = nom === 'rsync' && commandeRsync(args);
+    if (commandeSsh) this.jugerTexte(commandeSsh, { ...ctx, lanceurs: ctx.lanceurs + 1 });
     const kit = appel.mots.findIndex((m) => /(^|[\\/])agentkit\.mjs$/.test(m));
     if (kit >= 0 && kit <= 5 && (kit === 0 || INTERPRETES.test(nom)) && appel.mots.indexOf('appliquer', kit) > 0) this.signaler('protection', 'application de la configuration du kit');
+    this.jugerFichiersLances(nom, args, ctx);
   }
 
   // Transmet au programme lancé ce que le lanceur reçoit : texte connu, tube inconnu ou fichier.
@@ -226,15 +263,19 @@ class Juge {
   // Les parenthèses et les conditions ne sont pas suivies : l'ancien dossier reste possible.
   deplacer(nom, args, ctx) {
     const mots = args.filter((a) => !/^-./.test(a) && !(nom !== 'pushd' && args.length > 1 && /^\/d$/i.test(a)) && !/^\+\d+$/.test(a));
-    const cible = mots[0] ?? (nom === 'cd' ? '~' : null);
-    if (cible === null) return;
-    if (cible === '-') { ctx.inconnu ||= !ctx.deplace; return; } // retour à un dossier déjà compté
-    ctx.deplace = true;
-    for (const d of [...ctx.dossiers]) {
-      const abs = resoudre(cible, d);
-      if (abs === null || estMotif(cible) || ctx.dossiers.size >= DOSSIERS_MAX) { ctx.inconnu = true; return; }
-      ctx.dossiers.add(abs);
+    const cible = mots[0] ?? (nom === 'cd' ? '~' : '-');
+    if (cible === '-') {
+      if (ctx.precedent) [ctx.principal, ctx.precedent] = [ctx.precedent, ctx.principal]; else ctx.inconnu = true;
+      return;
     }
+    const abs = estMotif(cible) ? null : resoudre(cible, ctx.principal);
+    if (abs === null) { ctx.inconnu = true; return; }
+    for (const d of [...ctx.dossiers]) {
+      if (ctx.dossiers.size >= DOSSIERS_MAX) { ctx.inconnu = true; break; }
+      ctx.dossiers.add(resoudre(cible, d));
+    }
+    if (ctx.dossiers.size < DOSSIERS_MAX) ctx.dossiers.add(ctx.principal).add(abs);
+    ctx.precedent = ctx.principal; ctx.principal = abs;
   }
 
   jugerEnvironnement(nom, args) {
@@ -281,43 +322,114 @@ class Juge {
     };
     if (!Object.hasOwn(perd, sous) || !perd[sous]()) return;
     const quoi = `git ${sous}, qui supprime des fichiers ou des modifications non enregistrées`;
-    for (const d of this.possibles(ctx)) {
+    if (!ctx.distant) this.depuisChaque(ctx, (d) => {
       const abs = dossiers.reduce((base, x) => (base === null ? null : resoudre(x, base)), d);
-      if (abs !== null && relatif(this.racine, reel(abs)) === null) this.signaler('suppression-hors-projet', quoi);
-    }
+      if (abs !== null && relatif(this.racine, reel(abs, this.liens)) === null) this.signaler('suppression-hors-projet', quoi);
+    });
     this.signaler('suppression', quoi);
   }
 
-  // --- Scripts de package.json ---
+  // --- Scripts de package.json et scripts shell ---
+
+  // Juge des textes une seule fois par situation, 5 niveaux au plus. Rend le contexte du dernier texte jugé.
+  jugerContenu(cle, textes, ctx, suite) {
+    const situation = [cle, ctx.principal, ...ctx.dossiers, ctx.inconnu, ctx.distant, this.secondaire, ...suite].join('\0');
+    if (this.scripts.has(situation)) return ctx;
+    this.scripts.add(situation);
+    let fin = ctx;
+    for (const t of textes) fin = this.jugerTexte(t, { ...ctx, scripts: ctx.scripts + 1, parametres: suite.join(' ') });
+    return fin;
+  }
+
+  lirePaquet(d) { if (!this.paquets.has(d)) this.paquets.set(d, lirePaquet(d)); return this.paquets.get(d); }
+
+  listerPaquets(d) { if (!this.espaces.has(d)) this.espaces.set(d, listerPaquets(d)); return this.espaces.get(d); }
 
   jugerScript({ script, suite, dossiers, filtres, tous, direct }, ctx) {
     const inconnu = () => this.incertain(`Script « ${lisible(script)} » introuvable ou illisible dans package.json`);
     if (ctx.scripts >= SCRIPTS_MAX) { this.incertain('Trop de scripts qui s’appellent entre eux'); return; }
-    if (ctx.inconnu) inconnu();
-    const departs = [...ctx.dossiers].map((d) => dossiers.reduce((base, x) => (base === null ? null : resoudre(x, base)), d)).filter((d) => d !== null);
-    let paquets = departs.map((d) => lirePaquet(d)).filter(Boolean);
-    if (filtres.length || tous) {
-      const espaces = [...new Set([this.racine, ...paquets.map((p) => p.dossier)])].flatMap((d) => listerPaquets(d));
-      paquets = filtres.length ? [...espaces, ...paquets].filter((p) => filtres.some((f) => departs.some((d) => designe(f, p, d)))) : espaces.length ? espaces : paquets;
-    }
-    if (paquets.some((p) => p.scripts === null)) inconnu();
+    if (ctx.inconnu || ctx.machine) inconnu();
+    let trouve = false; const departs = [];
     // Depuis un dossier où le script n'existe pas, le lancer échoue : seuls ceux qui l'ont comptent.
-    const trouves = paquets.map((p) => ({ ...p, textes: p.scripts && contenuScript(p.scripts, script, suite) })).filter((p) => p.textes);
-    if (trouves.length && NOM_DEPLOIEMENT.test(script)) this.signaler('deploiement', `script « ${lisible(script)} »`);
-    for (const { dossier, textes } of trouves) {
-      const cle = [dossier, ctx.distant, script, ...suite].join('\0');
-      if (this.scripts.has(cle)) continue;
-      this.scripts.add(cle);
-      for (const t of textes) this.jugerTexte(t, { ...ctx, dossiers: new Set([dossier]), inconnu: false, deplace: false, scripts: ctx.scripts + 1 });
-    }
-    if (trouves.length) return;
+    if (!ctx.machine) this.depuisChaque(ctx, (d) => {
+      const depart = dossiers.reduce((base, x) => (base === null ? null : resoudre(x, base)), d);
+      if (depart === null) return;
+      departs.push(depart);
+      const proche = this.lirePaquet(depart); let paquets = proche ? [proche] : [];
+      if (filtres.length || tous) {
+        const espaces = [...new Set([this.racine, ...paquets.map((p) => p.dossier)])].flatMap((x) => this.listerPaquets(x));
+        if (filtres.length) paquets = [...espaces, ...paquets].filter((p) => filtres.some((f) => designe(f, p, depart)));
+        else if (espaces.length) paquets = espaces;
+      }
+      for (const p of paquets) {
+        if (p.scripts === null || this.ecrits.has(reel(path.join(p.dossier, 'package.json'), this.liens))) inconnu();
+        const textes = p.scripts && contenuScript(p.scripts, script, suite);
+        if (!textes) continue;
+        trouve = true;
+        if (NOM_DEPLOIEMENT.test(script)) this.signaler('deploiement', `script « ${lisible(script)} »`);
+        this.jugerContenu(`${p.dossier}\0${script}`, textes, { ...ctx, dossiers: new Set(), principal: p.dossier, inconnu: false, precedent: null }, suite);
+      }
+    });
+    if (trouve) return;
     if (direct) this.jugerTexte([script, ...suite].map(citer).join(' '), { ...ctx, lanceurs: ctx.lanceurs + 1 }); // pnpm prisma : programme du projet
     if (!direct || !this.estInstalle(script, departs)) inconnu();
   }
 
   estInstalle(programme, dossiers) {
     if (!/^[\w.-]+$/.test(programme)) return false;
-    return [this.racine, ...dossiers, ...dossiers.map((d) => lirePaquet(d)?.dossier ?? d)].some((d) => fs.existsSync(path.join(d, 'node_modules/.bin', programme)));
+    return [this.racine, ...dossiers, ...dossiers.map((d) => this.lirePaquet(d)?.dossier ?? d)].some((d) => fs.existsSync(path.join(d, 'node_modules/.bin', programme)));
+  }
+
+  // bash x.sh, source x.sh, ./x.sh, et ./x si sa première ligne désigne un shell.
+  jugerFichiersLances(nom, args, ctx) {
+    const lance = lireShell(nom, args);
+    if (lance) {
+      // <(…) et /dev/stdin ne sont pas des fichiers : le découpage signale déjà le doute.
+      if (!/^(<\(|\/dev\/|\/proc\/)/.test(lance.fichier)) this.jugerFichierLance(lance.fichier, lance.suite, ctx, { source: lance.source, exige: !lance.source || /\.(sh|bash|zsh)$/i.test(lance.fichier) });
+      return;
+    }
+    ctx.programmes ??= cheminsEcrits(ctx.texte);
+    const exige = nom.endsWith('.sh');
+    const chemins = ctx.programmes.get(nom);
+    for (const c of chemins ?? []) { this.examiner(c, {}, ctx); this.jugerFichierLance(c, args, ctx, { exige, shebang: !exige }); }
+    if (exige && !chemins && !new RegExp(`(^|[\\s;&|(])${nom.replace(/[^\w-]/g, '\\$&')}(?![\\w/])`, 'i').test(ctx.texte)) this.incertain('Script shell dont le chemin n’a pas pu être lu');
+  }
+
+  // exige : un script illisible fait demander. shebang : ne le lire que s'il commence par #!…sh.
+  jugerFichierLance(fichier, suite, ctx, { source = false, exige = false, shebang = false }) {
+    if (this.verdict.niveau === 'bloquer') return;
+    const illisible = (pourquoi) => this.incertain(`Script ${nomAffiche(fichier)} ${pourquoi}`);
+    if (ctx.machine) { if (exige) illisible('lancé sur une autre machine'); return; }
+    let trouve = false; let apres = null;
+    this.depuisChaque(ctx, (d) => {
+      const abs = resoudre(fichier, d);
+      if (abs === null) return;
+      const cible = reel(abs, this.liens);
+      if (this.ecrits.has(cible)) { trouve = true; illisible('écrit par la même commande'); return; }
+      if (!existe(abs)) return;
+      if (nomSecret(abs) || nomSecret(cible)) return; // déjà jugé comme secret, jamais ouvert
+      if (relatif(this.racine, cible) === null) {
+        // ~/.nvm/nvm.sh, ~/.cargo/env : configuration personnelle, hors du projet
+        const personnel = source && relatif(reel(os.homedir()), cible)?.startsWith('.');
+        if (exige && !personnel) illisible('situé hors du projet');
+        trouve = true;
+        return;
+      }
+      const texte = lireTexteScript(cible, shebang);
+      if (texte === undefined) return;
+      trouve = true;
+      if (texte === null) { illisible('illisible ou trop grand'); return; }
+      this.budget.caracteres -= texte.length;
+      if (ctx.scripts >= SCRIPTS_MAX) { this.incertain('Trop de scripts qui s’appellent entre eux'); return; }
+      if (this.budget.caracteres < 0) { this.incertain('Trop de scripts à analyser'); return; }
+      const fin = this.jugerContenu(abs, [situer(texte, path.dirname(abs), source)], { ...ctx, principal: d ?? ctx.principal }, suite);
+      if (d === ctx.principal) apres = fin;
+    });
+    if (!trouve && exige) {
+      const abs = resoudre(fichier, ctx.principal);
+      if (!(source && abs !== null && relatif(os.homedir(), abs)?.startsWith('.') && relatif(this.racine, abs) === null)) illisible('introuvable');
+    }
+    if (source && apres) Object.assign(ctx, { principal: apres.principal, precedent: apres.precedent, inconnu: apres.inconnu, dossiers: apres.dossiers });
   }
 }
 
@@ -330,7 +442,7 @@ class Juge {
  */
 export function decider(action, politique, racine, ia) {
   const juge = new Juge(politique, racine, ia);
-  const ctx = { dossiers: new Set([path.resolve(racine, action.cwd ?? '.')]), inconnu: false, distant: false, find: null, lanceurs: 0, scripts: 0 };
+  const ctx = { principal: path.resolve(racine, action.cwd ?? '.'), precedent: null, dossiers: new Set(), inconnu: false, distant: false, machine: false, find: null, lanceurs: 0, scripts: 0, parametres: '' };
   if (action.type === 'commande') juge.jugerTexte(action.texte, ctx);
   else if (action.type === 'mcp') {
     if (!(politique.mcpLecture ?? []).includes(action.outil)) juge.signaler('mcp', `outil MCP ${lisible(String(action.outil), 100)}`);

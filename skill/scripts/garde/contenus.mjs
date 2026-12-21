@@ -1,4 +1,5 @@
 // Quels arguments d'un programme désignent des fichiers, et lesquels il peut modifier. Aucun accès disque.
+import { nomModele } from './chemins.mjs';
 import { INTERPRETES, finOptions, lireGit, parmi } from './programmes.mjs';
 
 // Programmes qui affichent leurs arguments, ou ne regardent que les noms et les droits des fichiers.
@@ -51,8 +52,29 @@ function argumentsFind(args) {
   return [...explicites, ...args.filter((a, i) => /^-(i?name|i?path|i?wholename)$/.test(args[i - 1]) && !/^(!|-not)$/.test(args[i - 2]))];
 }
 
+// Commande donnée à rsync par -e ou --rsh : elle est exécutée.
+const RSYNC_COMMANDE = /^(-[a-zA-Z]*e|--rsh)$/;
+export const commandeRsync = (args) => args.find((a) => a.startsWith('--rsh='))?.slice(6) ?? args.find((_, i) => RSYNC_COMMANDE.test(args[i - 1] ?? ''));
+
+// Retire les valeurs utilisées sans être affichées : clé d'identité de ssh, commande de rsync (jugée à part).
+function sansValeursNeutres(nom, args) {
+  if (/^(ssh|scp|sftp)$/.test(nom)) return args.filter((a, i) => args[i - 1] !== '-i' && !/^-i./.test(a) && !/^(-o)?IdentityFile[= ]/i.test(a));
+  if (nom === 'rsync') return args.filter((a, i) => !RSYNC_COMMANDE.test(args[i - 1] ?? '') && !a.startsWith('--rsh='));
+  return args;
+}
+
+// Destination d'une copie dont l'unique source est un modèle : cp .env.example .env
+export function creeDepuisModele(nom, args) {
+  const mots = args.filter((a) => !/^-./.test(a));
+  return /^(cp|copy|copy-item|mv|move|move-item)$/.test(nom) && mots.length === 2 && nomModele(mots[0]) ? mots[1] : null;
+}
+
+// Programmes dont la sortie remplace un fichier : un script écrit puis lancé par la même commande ne peut pas être lu d'avance.
+export const ecritFichier = (nom) => COPIES(nom) || DEPLACEMENTS(nom) || /^(tee|g?sed|perl|curl|wget|dd)$/.test(nom);
+
 // Mots qui peuvent désigner un fichier lu, écrit ou supprimé.
-export function fichiersCites(nom, args, entree = '') {
+export function fichiersCites(nom, argsRecus, entree = '') {
+  const args = sansValeursNeutres(nom, argsRecus);
   if (nom === 'type' ? !args.some((a) => TYPE_WINDOWS.test(a) || /^\./.test(a)) : SANS_CONTENU(nom)) return [];
   if (nom === 'find') return argumentsFind(args);
   let suite = args; let filtre = Object.hasOwn(FILTRES, nom) ? FILTRES[nom] : null;
@@ -87,7 +109,8 @@ const CODE_MODIFIE = /write|append|unlink|\brm|remove|rename|copy|dump|open\([^)
 const nomFinal = (c) => c.split(/[\\/]/).filter(Boolean).at(-1) ?? '';
 
 // Mots désignant des fichiers que le programme peut modifier. Un programme inconnu est supposé modifier ses arguments.
-export function fichiersModifies(nom, args, entree = '') {
+export function fichiersModifies(nom, argsRecus, entree = '') {
+  const args = sansValeursNeutres(nom, argsRecus);
   if (LECTEURS(nom)) return [];
   if (nom === 'curl') return args.filter((a, i) => /^(-o|--output)$/.test(args[i - 1]));
   if (/^(g?sed|yq|perl)$/.test(nom) && !args.some((a) => EN_PLACE.test(a))) return [];
