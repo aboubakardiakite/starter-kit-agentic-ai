@@ -219,14 +219,16 @@ export function lireShell(nom, args) {
   return args[i] && args[i] !== '-' ? { fichier: args[i], suite: args.slice(i + 1), source: false } : null;
 }
 
+export const ecritAvecChemin = (programme) => /[\\/]/.test(programme);
+
 // mvnw et gradlew sont l'outil lui-même : ./mvnw x, sh mvnw x, mvnw.cmd x et java -jar …/maven-wrapper.jar x valent mvn x.
-// Rend { nom, args, fichier } ou null. fichier : lanceur donné à un shell.
+// programme : le même, tel qu'il est écrit. Rend { nom, args, fichier } ou null. fichier : lanceur écrit avec son chemin, ou donné à un shell.
 const LANCEUR = /^\.?(mvnw|gradlew)(\.(cmd|bat))?$/i;
 const JAR_LANCEUR = /(?:^|[\\/])(maven|gradle)-wrapper\.jar$/;
 const CLASSE_LANCEUR = /^org\.(?:apache\.)?(maven|gradle)\.wrapper\.(?:Maven|Gradle)WrapperMain$/;
-export function lanceurJava(nom, args) {
+export function lanceurJava(nom, args, programme = '') {
   const direct = LANCEUR.exec(nom);
-  if (direct) return { nom: direct[1].toLowerCase(), args, fichier: null };
+  if (direct) return { nom: direct[1].toLowerCase(), args, fichier: ecritAvecChemin(programme) ? programme : null };
   const shell = lireShell(nom, args);
   if (shell) {
     const lance = LANCEUR.exec(shell.fichier.split(/[\\/]/).at(-1));
@@ -304,18 +306,4 @@ export function situer(texte, dossierBrut, source) {
   if (dossier === null) return texte;
   const nom = `${source ? '' : '\\$0|\\$\\{0\\}|'}\\$BASH_SOURCE|\\$\\{BASH_SOURCE(?:\\[0\\])?\\}`;
   return texte.replace(new RegExp(`\\$\\(\\s*dirname\\s+(?:--\\s+)?(?:"(?:${nom})"|(?:${nom}))\\s*\\)`, 'g'), dossier);
-}
-
-// Le découpage ne garde que le nom des programmes. Cherche dans le texte les chemins écrits : nom → { './x.sh', … }, vide pour un nom écrit sans chemin.
-export function cheminsEcrits(texte) {
-  const trouves = new Map();
-  for (const { 1: simple, 2: double, 3: nu, index } of texte.matchAll(/'([^']*)'|"([^"]*)"|((?:\\[\s\S]|[^\s;&|()<>'"`\\])+)/g)) {
-    // « /x » collé à $(…) ou à un guillemet n'est que la fin d'un chemin : $DEBUT, valeur inconnue, le rappelle.
-    const mot = simple ?? double ?? (nu[0] === '/' && /[)`'"]/.test(texte[index - 1] ?? '') ? '$DEBUT' : '') + nu.replace(/\\([\s\S])/g, '$1');
-    if (mot.length > 4096 || (nu === undefined && !mot.includes('/'))) continue;
-    const nom = mot.split('/').at(-1).toLowerCase();
-    if (!trouves.has(nom)) trouves.set(nom, new Set());
-    if (mot.includes('/')) trouves.get(nom).add(mot);
-  }
-  return trouves;
 }

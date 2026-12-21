@@ -260,8 +260,8 @@ test('clé d’identité : utilisée par ssh, pas affichée', () => {
 });
 
 test('dossier courant : le dernier connu décide, les autres font au plus demander', () => {
-  tous('demander', undefined, ['cd packages/a && rm -rf ../b/dist', '(cd src && ls); rm -rf *', 'cd src && rm -rf ../src/x', 'cd src && cat credentials || cd ~/.aws && cd -; cat credentials']);
-  tous('bloquer', undefined, ['rm -rf ../autre', 'cd src && rm -rf ../../autre', 'cd src && rm -rf ..', 'cd ~/.aws && cat credentials', 'cd src; cd ..; rm -rf ../autre', 'cd $X && cat .env', `${'cd a;'.repeat(50)} rm -rf ~`, 'cd / && cd - && cd / && rm -rf x']);
+  tous('demander', undefined, ['cd packages/a && rm -rf ../b/dist', '(cd ~/.aws && ls); cat credentials', 'cd src && rm -rf ../src/x', 'cd src && cat credentials || cd ~/.aws && cd -; cat credentials']);
+  tous('bloquer', undefined, ['rm -rf ../autre', '(cd src && ls); rm -rf *', 'cd src && rm -rf ../../autre', 'cd src && rm -rf ..', 'cd ~/.aws && cat credentials', 'cd src; cd ..; rm -rf ../autre', 'cd $X && cat .env', `${'cd a;'.repeat(50)} rm -rf ~`, 'cd / && cd - && cd / && rm -rf x']);
   // Le script du dossier précédent, jugé en premier ou en second, ne masque pas celui du dossier principal.
   const r = projet({ 'app/package.json': JSON.stringify({ scripts: { x: 'git push -f' } }), 'package.json': JSON.stringify({ scripts: { x: 'echo', y: 'git push -f' } }) });
   verifier([['cd app && npm run x', 'bloquer'], ['cd app && npm run y', 'demander'], ['npm run y', 'bloquer'], ['cd app && npm run y; cd .. && npm run y', 'bloquer']], { r });

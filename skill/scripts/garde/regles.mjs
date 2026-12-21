@@ -66,6 +66,22 @@ const SUPPRIME = parmi('rm rmdir unlink shred srm rimraf del erase rd remove-ite
 const AFFICHE_ENV = parmi('get-childitem gci dir ls get-item gi');
 const plier = process.platform === 'linux' ? (x) => x : (x) => x.toLowerCase(); // casse ignorée par les disques Windows et macOS
 
+// Dossier courant de chaque shell d'une commande. Rend entrer(shell), qui place ctx dans celui d'un appel : un shell part du dossier de son parent,
+// et ses déplacements restent chez lui. Les dossiers possibles, qui font au plus demander, restent communs.
+function creerDossiers(ctx) {
+  const lire = () => ({ principal: ctx.principal, precedent: ctx.precedent, inconnu: ctx.inconnu });
+  const etats = new Map([[null, lire()]]); let courant = null;
+  return (shell) => {
+    if (shell === courant) return ctx;
+    etats.set(courant, lire());
+    const nouveaux = []; let s = shell;
+    while (!etats.has(s)) { nouveaux.push(s); s = s.parent; }
+    for (const n of nouveaux) etats.set(n, etats.get(s));
+    courant = shell;
+    return Object.assign(ctx, etats.get(shell));
+  };
+}
+
 /**
  * Contexte d'un texte jugé :
  * principal : dernier dossier courant connu, il décide ; dossiers : les autres possibles, qui font au plus demander ;
@@ -230,18 +246,19 @@ class Juge {
     if (incomplet) this.depasser('Commande trop longue ou trop imbriquée');
     if (douteux) this.douter(textesDouteux(texte, resultat, suivre, ctx.parametres));
     if (ouvreListeSecrete(appels, suivre)) this.douter({ general: '', secrets: '.env' });
-    const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, programmes: null, texte, suivre, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
+    const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, suivre, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
     const definies = definitions(appels, resultat.horsAppels); interne.valeurs = creerValeurs(texte, definies, nomsTransmis(appels), ctx.valeurs);
     for (const [famille, quoi] of effetsProprietes(definies)) this.signaler(famille, quoi);
     for (const d of definies) if (d.startsWith('MAVEN_ARGS=')) this.jugerProgramme('mvn', motsMavenArgs(d.slice('MAVEN_ARGS='.length)), { entree: '', redirections: [] }, interne);
+    const entrer = creerDossiers(interne);
     for (const appel of appels) {
-      if (this.verdict.niveau === 'bloquer') return interne; // rien de plus strict à trouver
+      if (this.verdict.niveau === 'bloquer') return entrer(null); // rien de plus strict à trouver
       this.appels += 1;
-      if (this.appels > APPELS_MAX) { this.depasser('Commande trop longue ou trop imbriquée'); return interne; }
-      this.jugerAppel(appel, interne);
+      if (this.appels > APPELS_MAX) { this.depasser('Commande trop longue ou trop imbriquée'); return entrer(null); }
+      this.jugerAppel(appel, entrer(appel.shell));
     }
     if (suivre.depasse) this.depasser('Trop de commandes reliées entre elles');
-    return interne;
+    return entrer(null);
   }
 
   // Ce que fait un programme d'après ses arguments.
@@ -253,7 +270,7 @@ class Juge {
 
   jugerAppel(appel, ctx) {
     let nom = appel.mots[0].toLowerCase().replace(/\.(cmd|bat|ps1)$/, ''); let args = appel.mots.slice(1);
-    const lanceur = lanceurJava(nom, args);
+    const { programme } = appel; const lanceur = lanceurJava(nom, args, programme);
     if (lanceur) { if (lanceur.nom !== nom) this.jugerMotifs(nom, args); ({ nom, args } = lanceur); }
     if (/[$`]/.test(nom)) this.douter({ general: appel.mots.join(' '), secrets: appel.mots.join(' ') });
     this.jugerMotifs(nom, args);
@@ -290,7 +307,7 @@ class Juge {
     if (commandeSsh) this.jugerTexte(commandeSsh, { ...ctx, lanceurs: ctx.lanceurs + 1 });
     const kit = appel.mots.findIndex((m) => /(^|[\\/])agentkit\.mjs$/.test(m));
     if (kit >= 0 && kit <= 5 && (kit === 0 || INTERPRETES.test(nom)) && appel.mots.indexOf('appliquer', kit) > 0) this.signaler('protection', 'application de la configuration du kit');
-    jugerFichiersLances(this, nom, args, ctx, lanceur);
+    jugerFichiersLances(this, { nom, args, programme, lanceur }, ctx);
   }
 
   // Transmet au programme lancé ce que le lanceur reçoit : texte connu, tube inconnu ou fichier.
@@ -311,7 +328,7 @@ class Juge {
     for (const { motif, niveau } of this.visees(this.motifs, textes, correspondTexte)) this.retenir(niveau, null, `Commande visée par la politique du projet (${lisible(motif)}).`);
   }
 
-  // Les parenthèses et les conditions ne sont pas suivies : l'ancien dossier reste possible.
+  // Les conditions ne sont pas suivies : l'ancien dossier reste possible.
   deplacer(nom, args, ctx) {
     this.budget.deplacements -= 1;
     if (this.budget.deplacements < 0) { this.depasser('Trop de changements de dossier'); ctx.inconnu = true; return; }

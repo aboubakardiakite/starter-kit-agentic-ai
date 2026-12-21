@@ -7,7 +7,9 @@
 //   tube : `lecteurs` = [{ appel, xargs }], les appels qui peuvent lire ce tube ; xargs : lancé par xargs, qui en fait ses arguments ;
 //   substitution : $(…), `…` ou <(…) dans les mots ou l'entrée des `lecteurs` ; variable : affectée à `variable` ; boucle : parcourue par « for variable ».
 // Une boucle « while read » est un tube, ou une substitution, dont un lecteur est `read`.
-// `vers` relie les appels entre eux : il n'est pas énumérable, pour qu'un appel reste comparable et convertible en JSON.
+// Chaque appel dit aussi quel programme est écrit, avec son chemin, dans `programme`, et dans quel shell il tourne, dans `shell` = { parent }, null pour
+// le premier : (…), $(…), bash -c et env -C en ouvrent un autre, dont les `cd` ne changent pas le dossier de la suite.
+// Ces trois champs ne sont pas énumérables, pour qu'un appel reste comparable et convertible en JSON.
 
 const IMBRICATION_MAX = 40; // $(…), `…`, ${…}
 const RELECTURE_MAX = 8; // bash -c, eval, find -exec…
@@ -128,9 +130,9 @@ class Lecteur {
     this.i += 2;
     if (suivant === '\n') return;
     if (suivant === undefined) { this.douter(); return; }
-    // Une barre au milieu d'un mot peut être un chemin Windows : « C:\ » est gardé, le reste est ambigu.
+    // Une barre au milieu d'un mot peut être un chemin Windows : « C:\ » et « ..\ » sont gardés, le reste est ambigu.
     if (mot.texte && /[\w.;|&]/.test(suivant)) {
-      if (/^[A-Za-z]:/.test(mot.texte) && /[\w.]/.test(suivant)) { ajouter(mot, `\\${suivant}`); return; }
+      if (/^([A-Za-z]:|\.\.(\\|$))/.test(mot.texte) && /[\w.]/.test(suivant)) { if (mot.texte[0] === '.') this.hesiter(); ajouter(mot, `\\${suivant}`); return; }
       this.hesiter();
     }
     ajouter(mot, suivant);
@@ -474,7 +476,11 @@ const joindre = (mots) => ({ texte: mots.map((m) => m.texte).join(' '), script: 
 const nomDe = (mot) => (mot.sous.length ? /[\\/]([\w.@+-]+)$/.exec(mot.script)?.[1].replace(/\.exe$/i, '') || mot.texte : (mot.texte.split(/[\\/]/).at(-1).replace(/\.exe$/i, '') || mot.texte));
 
 class Interprete {
-  constructor(etat) { this.etat = etat; this.vers = [TERMINAL]; } // vers : où va la sortie des commandes en cours
+  constructor(etat) { this.etat = etat; this.vers = [TERMINAL]; this.shell = null; } // vers : où va la sortie des commandes en cours
+
+  ouvrirShell() { this.shell = { parent: this.shell }; }
+
+  dansUnShell(action) { const avant = this.shell; this.ouvrirShell(); const resultat = action(); this.shell = avant; return resultat; }
 
   douter() { this.etat.douteux = true; }
   limiter() { this.etat.depasse = true; this.etat.ouvert = true; this.douter(); }
@@ -487,9 +493,9 @@ class Interprete {
     if (this.etat.incomplet) throw new Error('commande trop coûteuse à analyser');
   }
 
-  enregistrer(appel) {
+  enregistrer(appel, programme = '') {
     this.depenser(COUT_APPEL + appel.mots.length);
-    this.etat.appels.push(Object.defineProperty(appel, 'vers', { value: this.vers, writable: true }));
+    this.etat.appels.push(Object.defineProperties(appel, { vers: { value: this.vers, writable: true }, programme: { value: programme }, shell: { value: this.shell } }));
   }
 
   relire(script, entree, niveau) {
@@ -502,7 +508,7 @@ class Interprete {
   relireDouteux(mots, entree, niveau) { this.douter(); if (mots.some((m) => m.variable)) this.etat.autres.push(`eval ${joindre(mots).texte}`); this.relire(joindre(mots).script, entree, niveau); }
 
   parcourir(noeuds, entree, niveau) {
-    const { appels } = this.etat; const ouverts = []; const dehors = this.vers;
+    const { appels } = this.etat; const ouverts = []; const dehors = this.vers; const { shell } = this;
     const destinations = (n) => [...n.sorties, ...(n.canal ? [n.canal] : n.sorties.some((s) => s !== TERMINAL) ? [] : ouverts.at(-1)?.vers ?? dehors)];
     const versDe = (n) => { const vers = destinations(n); this.depenser(vers.length); return vers; }; // copiées pour chaque commande d'un groupe
     const entreeDe = (n) => {
@@ -531,15 +537,15 @@ class Interprete {
           if (!commune) { this.depenser(appels.length - debut); commune = [{ genre: 'substitution', lecteurs: appels.slice(debut).filter((a) => !a.deplacement).map((appel) => ({ appel, xargs: false })) }]; }
           this.vers = commune;
         }
-        for (const s of m.sous) this.parcourir(s, null, niveau);
+        for (const s of m.sous) this.dansUnShell(() => this.parcourir(s, null, niveau));
         this.vers = vers;
       });
     };
     for (const n of noeuds) {
-      if (n.ouvre) { n.ouvre.entree = entreeDe(n.ouvre); n.ouvre.vers = versDe(n.ouvre); n.ouvre.debut = appels.length; ouverts.push(n.ouvre); }
-      else if (n.ferme) { ouverts.pop(); n.ferme.fin = appels.length; this.vers = n.ferme.vers; annexes(n.ferme, n.ferme.debut); }
+      if (n.ouvre) { n.ouvre.entree = entreeDe(n.ouvre); n.ouvre.vers = versDe(n.ouvre); n.ouvre.debut = appels.length; n.ouvre.shell = this.shell; ouverts.push(n.ouvre); if (n.ouvre.type === '(') this.ouvrirShell(); }
+      else if (n.ferme) { ouverts.pop(); this.shell = n.ferme.shell; n.ferme.fin = appels.length; this.vers = n.ferme.vers; annexes(n.ferme, n.ferme.debut); }
       else {
-        const premier = appels.length; let k = 0;
+        const premier = appels.length; const avant = this.shell; let k = 0;
         while (k < n.mots.length && AFFECTATION.exec(n.mots[k].texte)?.[0].length <= n.mots[k].nu) k += 1;
         const mots = n.mots.slice(k);
         for (const { texte, variable } of n.mots.slice(0, k)) {
@@ -549,10 +555,11 @@ class Interprete {
         }
         this.vers = versDe(n);
         n.sortie = mots.length ? this.executer(mots, entreeDe(n), niveau) : INCONNU;
+        this.shell = avant;
         annexes(n, premier, k);
       }
     }
-    this.vers = dehors;
+    this.vers = dehors; this.shell = shell;
   }
 
   // Textes connus des commandes d'un groupe, jamais sûrs : l'ordre, les conditions et les boucles ne sont pas rejoués.
@@ -564,7 +571,7 @@ class Interprete {
   }
 
   emettre(mots, entree, sortie = INCONNU) {
-    this.enregistrer({ mots: [nomDe(mots[0]), ...mots.slice(1).map((m) => m.texte)], entree: entree?.texte ?? '', entreeInconnue: Boolean(entree?.tube && !entree.sur && !entree.previsible), redirections: [], sortie });
+    this.enregistrer({ mots: [nomDe(mots[0]), ...mots.slice(1).map((m) => m.texte)], entree: entree?.texte ?? '', entreeInconnue: Boolean(entree?.tube && !entree.sur && !entree.previsible), redirections: [], sortie }, mots[0].texte);
     entree?.canal?.lecteurs.push({ appel: this.etat.appels.at(-1), xargs: Boolean(entree.xargs) });
     return sortie;
   }
@@ -601,7 +608,7 @@ class Interprete {
       if (!lues.has(o)) continue;
       const dossier = lues.get(o);
       if (!dossier || dossier.variable) this.douter();
-      else this.enregistrer({ mots: ['cd', dossier.texte], entree: '', entreeInconnue: false, redirections: [], sortie: INCONNU, deplacement: true });
+      else { this.ouvrirShell(); this.enregistrer({ mots: ['cd', dossier.texte], entree: '', entreeInconnue: false, redirections: [], sortie: INCONNU, deplacement: true }); }
     }
     i += regle.positionnels ?? 0;
     while (regle.affectations && i < mots.length && AFFECTATION.test(mots[i].texte)) i += 1;
@@ -660,7 +667,7 @@ class Interprete {
     }
     if (nom === 'cmd' || nom === 'powershell' || nom === 'pwsh') {
       const k = args.findIndex((a) => (nom === 'cmd' ? /^\/+[ckr]$/i : /^[-/]c[a-z]*$/i).test(a.texte));
-      if (k >= 0) return this.capturer(() => this.relireDouteux(args.slice(k + 1), entree, niveau));
+      if (k >= 0) return this.capturer(() => this.dansUnShell(() => this.relireDouteux(args.slice(k + 1), entree, niveau)));
       this.douter();
     }
     if ((nom === 'source' || nom === '.') && (args[0]?.variable || ENTREE_STANDARD.test(args[0]?.texte))) this.douter();
@@ -702,7 +709,7 @@ class Interprete {
       if (extra.length) this.etat.autres.push(joindre(extra).texte);
       if (!cible) { this.douter(); return this.emettre(mots, entree); }
       if (cible.variable || (extra.length && cible.script.includes('$'))) this.douter();
-      return this.capturer(() => this.relire(cible.script, entree, niveau));
+      return this.capturer(() => this.dansUnShell(() => this.relire(cible.script, entree, niveau)));
     }
     if (cible && !standard && !ENTREE_STANDARD.test(cible.texte)) {
       if (cible.variable) this.douter();
@@ -710,7 +717,7 @@ class Interprete {
     }
     if (!entree?.sur) { this.douter(); this.emettre(mots, entree); }
     if (entree?.sur && entree.canal) entree.canal.genre = 'inconnue';
-    if (entree?.script) return this.capturer(() => this.relire(entree.script, null, niveau));
+    if (entree?.script) return this.capturer(() => this.dansUnShell(() => this.relire(entree.script, null, niveau)));
     return INCONNU;
   }
 
@@ -768,7 +775,7 @@ class Interprete {
  * @param {string} texte commande telle que reçue
  * @returns {{ appels: { mots: string[], entree: string, entreeInconnue: boolean, redirections: string[] }[], douteux: boolean, incomplet: boolean }}
  * incomplet : une limite est dépassée, des appels peuvent manquer.
- * Non énumérables : `vers` sur chaque appel (voir en tête de fichier), et `horsAppels` sur le résultat, ce qui n'est dans les mots d'aucun appel :
+ * Non énumérables : `vers`, `programme` et `shell` sur chaque appel (voir en tête de fichier), et `horsAppels` sur le résultat, ce qui n'est dans les mots d'aucun appel :
  * { ouvert: découpage incertain, autres: textes (heredocs, listes de for, options de préfixe…), valeurs: affectations simples [{ nom, texte }],
  *   affectations: « A=1 » placés devant une commande, aussi présents dans autres }
  */

@@ -97,3 +97,32 @@ test('mvnw.cmd ou gradlew.bat donné à un shell : contenu jugé', () => {
     ...suivant(r, 'autoriser', ['mvnw.cmd test', './mvnw.cmd test', '.\\mvnw.cmd test', 'cmd /c mvnw.cmd test', 'call mvnw.cmd test', 'gradlew.bat build', 'call gradlew.bat build', 'cmd /c gradlew.bat build', 'sh mvnw.cmd test']),
   ], []);
 });
+
+test('chaque appel est jugé sur le fichier qu’il lance, depuis son propre dossier', () => {
+  const haut = fs.mkdtempSync(path.join(os.tmpdir(), 'lanceurs-')); const r = path.join(haut, 'a', 'projet');
+  const poser = (f, t) => { fs.mkdirSync(path.dirname(path.join(haut, f)), { recursive: true }); fs.writeFileSync(path.join(haut, f), t); };
+  for (const l of ['mvnw', 'gradlew']) { poser(`a/projet/${l}`, `#!/bin/sh\nexec outil "$@"\n`); poser(`dehors/${l}`, '#!/bin/sh\nexit 0\n'); poser(`dehors/${WINDOWS[l]}`, ''); }
+  poser('a/projet/api/deep/x', ''); poser('a/projet/ok.sh', '#!/bin/sh\necho ok\n'); poser('a/projet/api/grave.sh', '#!/bin/sh\ngit push --force\n');
+  const pourChacun = (textes) => textes.flatMap((t) => [t, t.replaceAll('mvnw.cmd', 'gradlew.bat').replaceAll('mvnw', 'gradlew')]);
+  assert.deepEqual([
+    ...suivant(r, 'autoriser', pourChacun([
+      'cd api && ../mvnw test && cd .. && ./mvnw test', './mvnw install && cd api && ../mvnw test', './mvnw install && (cd api && ../mvnw test)', 'pushd api; ../mvnw test; popd; ./mvnw test',
+      'cd api/deep && ../../mvnw test && cd .. && ../mvnw test', 'ls -l ../mvnw; ./mvnw test', 'diff ../../dehors/mvnw mvnw; ./mvnw test', '(cd /tmp && ls); ./mvnw test', '(cd .. && ls); ./mvnw test',
+      'X=$(cd .. && ls); ./mvnw test', 'bash -c "cd .. && ls"; ./mvnw test', 'env -C .. ls; ./mvnw test', '(cd api; (cd deep && ../../mvnw test); ../mvnw test); ./mvnw test', './mvnw.cmd test', 'cmd /c .\\mvnw.cmd test',
+    ])),
+    ...suivant(r, 'demander', pourChacun([
+      './mvnw test && sh ../../dehors/mvnw test', 'sh ../../dehors/mvnw test && ./mvnw test', './mvnw test; ../../dehors/mvnw test', '../../dehors/mvnw test; ./mvnw test', 'cd ../../dehors && ./mvnw test', '(cd ../../dehors && ./mvnw test)', '(cd ../../dehors && ./mvnw test); ./mvnw test', './mvnw test; (cd ../../dehors && ./mvnw test)',
+      '(cd ../../dehors); cd ../../dehors; ./mvnw test', 'env -C ../../dehors ./mvnw test', 'bash -c "cd ../../dehors && ./mvnw test"', '{ cd ../../dehors; }; ./mvnw test', 'eval "cd ../../dehors"; ./mvnw test',
+      '../../dehors/mvnw.cmd test', 'cmd /c ..\\..\\dehors\\mvnw.cmd test', 'cmd /c "..\\..\\dehors\\mvnw.cmd test"', '"/tmp/autre"/mvnw test', "'/tmp'/autre/mvnw test",
+    ])),
+    // Même mécanisme pour un script shell : le bon fichier, depuis le bon dossier.
+    ...suivant(r, 'autoriser', ['(cd api && ls); ./ok.sh', 'cd api && ../ok.sh && cd .. && ./ok.sh']),
+    ...suivant(r, 'bloquer', ['(cd api && ./grave.sh); ./ok.sh', './ok.sh; cd api; ./grave.sh']),
+  ], []);
+});
+
+test('parenthèses imbriquées ou nombreuses : temps borné', () => {
+  const r = projet({ mvnw: null }); const debut = performance.now();
+  for (const t of [`${'('.repeat(20000)}ls${')'.repeat(20000)}`, `${'(ls;'.repeat(3000)}ls${')'.repeat(3000)}`, '(cd api; ls);'.repeat(400), `${'('.repeat(5000)}${'(ls);'.repeat(5000)}`]) juger(r, t);
+  assert.ok(performance.now() - debut < 5000, `${Math.round(performance.now() - debut)} ms`);
+});

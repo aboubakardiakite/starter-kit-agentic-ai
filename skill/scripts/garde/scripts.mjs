@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { existe, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
-import { cheminsEcrits, citer, contenuScript, designe, lirePaquet, lireShell, lireTexteScript, listerPaquets, situer } from './lanceurs.mjs';
+import { citer, contenuScript, designe, ecritAvecChemin, lirePaquet, lireShell, lireTexteScript, listerPaquets, situer } from './lanceurs.mjs';
 import { lisible, nomAffiche } from './affichage.mjs';
 
 const SCRIPTS_MAX = 5;
@@ -66,11 +66,12 @@ function estInstalle(juge, programme, dossiers) {
 }
 
 // bash x.sh, source x.sh, ./x.sh, et ./x si sa première ligne désigne un shell.
-// lanceur : réponse de lanceurJava(). Ses arguments sont jugés comme ceux de l'outil, son contenu à part.
-export function jugerFichiersLances(juge, nom, args, ctx, lanceur) {
+// programme : tel qu'il est écrit. lanceur : réponse de lanceurJava() ; ses arguments sont jugés comme ceux de l'outil, son contenu à part.
+export function jugerFichiersLances(juge, { nom, args, programme, lanceur }, ctx) {
   if (lanceur) {
-    ctx.programmes ??= cheminsEcrits(ctx.texte);
-    for (const c of lanceur.fichier ? [lanceur.fichier] : ctx.programmes.get(nom) ?? []) { juge.examiner(c, {}, ctx); jugerFichierLance(juge, c, [], ctx, { lanceur: true }); }
+    if (!lanceur.fichier) return;
+    juge.examiner(lanceur.fichier, {}, ctx);
+    jugerFichierLance(juge, lanceur.fichier.replaceAll('\\', '/'), [], ctx, { lanceur: true, lire: programme !== lanceur.fichier || !/\.(cmd|bat)$/i.test(programme) });
     return;
   }
   const lance = lireShell(nom, args);
@@ -79,15 +80,14 @@ export function jugerFichiersLances(juge, nom, args, ctx, lanceur) {
     if (!/^(<\(|\/dev\/|\/proc\/)/.test(lance.fichier)) jugerFichierLance(juge, lance.fichier, lance.suite, ctx, { source: lance.source, exige: !lance.source || /\.(sh|bash|zsh)$/i.test(lance.fichier) });
     return;
   }
-  ctx.programmes ??= cheminsEcrits(ctx.texte);
+  if (!ecritAvecChemin(programme)) return;
   const exige = nom.endsWith('.sh');
-  const chemins = ctx.programmes.get(nom);
-  for (const c of chemins ?? []) { juge.examiner(c, {}, ctx); jugerFichierLance(juge, c, args, ctx, { exige, shebang: !exige }); }
-  if (exige && !chemins) juge.incertain('Script shell dont le chemin n’a pas pu être lu');
+  juge.examiner(programme, {}, ctx);
+  jugerFichierLance(juge, programme, args, ctx, { exige, shebang: !exige });
 }
 
-// exige : un script illisible fait demander. shebang : ne le lire que s'il commence par #!…sh.
-function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = false, shebang = false, lanceur = false }) {
+// lire : faux pour un fichier qui n'est pas écrit pour ce shell. exige : un script illisible fait demander. shebang : ne le lire que s'il commence par #!…sh.
+function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = false, shebang = false, lanceur = false, lire = true }) {
   if (juge.verdict.niveau === 'bloquer') return;
   const illisible = (pourquoi) => juge.incertain(`Script ${nomAffiche(fichier)} ${pourquoi}`);
   if (ctx.machine) { if (exige) illisible('lancé sur une autre machine'); return; }
@@ -99,6 +99,7 @@ function jugerFichierLance(juge, fichier, suite, ctx, { source = false, exige = 
     // Un mvnw d'un autre projet demande, même absent. Seul le dossier courant compte, s'il est connu : « cd api && ../mvnw » reste dans le projet.
     const situe = d === ctx.principal && !ctx.distant && (!ctx.inconnu || abs === resoudre(fichier, null));
     if (lanceur && situe && relatif(juge.racine, cible) === null) { trouve = true; illisible('situé hors du projet'); return; }
+    if (!lire) return;
     if (juge.ecrits.has(cible)) { trouve = true; illisible('écrit par la même commande'); return; }
     if (!existe(abs)) return;
     if (nomSecret(abs) || nomSecret(cible)) return; // déjà jugé comme secret, jamais ouvert
