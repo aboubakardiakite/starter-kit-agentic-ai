@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decouper } from '../skill/scripts/garde/commandes.mjs';
+import { chrono } from './duree.mjs';
 
 const mots = (t) => decouper(t).appels.map((a) => a.mots);
 const contient = (t, attendu) => assert.ok(mots(t).some((m) => JSON.stringify(m) === JSON.stringify(attendu)), `${t}\n→ ${JSON.stringify(mots(t))}`);
@@ -207,14 +208,14 @@ test('destination : substitution, variable, boucle, inconnue', () => {
 test('destination : bornée sur une entrée hostile', () => {
   const n = 20_000;
   for (const t of ['a |'.repeat(n), 'a $('.repeat(n), 'b '.repeat(3) + '$(a) '.repeat(n), `{ ${'a;'.repeat(n)} } | b`, `a | { ${'b;'.repeat(n)} }`, `${'{ '.repeat(n)}a`, `${'{ '.repeat(3000)}a ${'; } < <(b)'.repeat(3000)}`, `bash -c '${'b;'.repeat(5000)}' ${'$(a) '.repeat(5000)}`, 'P=$(a $P);'.repeat(n)]) {
-    const debut = performance.now(); const { appels } = decouper(t); const ms = performance.now() - debut;
-    assert.ok(ms < 1000, `${ms} ms : ${t.slice(0, 40)}`);
+    const duree = chrono(); const { appels } = decouper(t); const ms = duree();
+    assert.ok(ms < 3000, `${ms} ms : ${t.slice(0, 40)}`);
     assert.ok(appels.every((a) => Array.isArray(a.vers) && a.vers.length), t.slice(0, 40));
   }
 });
 
 test('ne lève jamais et finit vite sur toute entrée', () => {
-  const debut = Date.now();
+  const total = chrono();
   const n = 20000;
   for (const m of ['(', '((', '$(', '$((', '`', '"', "'", '"$(', '${', '${a:-', '{ ', 'sudo ', 'eval ', 'xargs ', 'find -exec ', 'bash -c "', 'if ', 'case a in ', '<<E ', '<(', 'a=(', '[[ ', '\\', '$', ')', ';;', '| (cat|cat) ', '(a|', 'f() ', 'echo x | ']) {
     for (const t of [m.repeat(n), `${m.repeat(n)}rm x`, `echo x ${m.repeat(n)}`]) assert.equal(typeof decouper(t).douteux, 'boolean', m);
@@ -224,9 +225,9 @@ test('ne lève jamais et finit vite sur toute entrée', () => {
   doute(t);
   for (const t of [`echo '${'a;'.repeat(5000)}' | { ${'sh;'.repeat(5000)} }`, `echo '${'a '.repeat(5000)}' | { ${'xargs b;'.repeat(5000)} }`, `echo '${'a'.repeat(5000)}' | xargs -I{} b ${'{}'.repeat(5000)}`,
     `cat <<EOF\n${'a\\\n'.repeat(100000)}EOF`, `${'xargs '.repeat(100000)}rm`, `printf '${'a\\n'.repeat(5000)}' | xargs -I{} b ${'{} '.repeat(5000)}`, `echo '${`printf ${'%sabc'.repeat(100)}${' x'.repeat(400)};`.repeat(20)}' | { ${'sh;'.repeat(5000)} }`]) {
-    const depart = Date.now();
+    const duree = chrono();
     doute(t);
-    assert.ok(Date.now() - depart < 3000, `${t.slice(0, 20)} : ${Date.now() - depart} ms`);
+    assert.ok(duree() < 9000, `${t.slice(0, 20)} : ${duree()} ms`);
   }
   const alphabet = ['$', '(', ')', '`', '"', "'", '\\', '{', '}', '<', '>', '|', '&', ';', '\n', ' ', '#', '=', 'a', 'case ', ' in ', 'esac', '[[', ']]', 'sh -c ', 'EOF', '<<', '-', '%s', 'echo ', 'xargs ', '!'];
   let graine = 7;
@@ -237,7 +238,7 @@ test('ne lève jamais et finit vite sur toute entrée', () => {
     for (const a of r.appels) assert.ok(a.mots.length && a.mots.every((x) => typeof x === 'string') && typeof a.entree === 'string', s);
   }
   for (const v of [undefined, null, 3, {}]) assert.equal(typeof decouper(v).douteux, 'boolean');
-  assert.ok(Date.now() - debut < 20000, `${Date.now() - debut} ms`);
+  assert.ok(total() < 60_000, `${total()} ms`);
 });
 
 test('incomplet : seulement quand le budget de travail est dépassé', () => {

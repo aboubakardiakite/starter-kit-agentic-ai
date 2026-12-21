@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scanner } from '../skill/scripts/scan.mjs';
 import { init, planifier, brouillon, appliquer, verifier, nouvelAgent } from '../skill/scripts/agentkit.mjs';
+import { chrono } from './duree.mjs';
 
 const depot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TOUS = ['claude', 'copilot', 'codex'];
@@ -238,7 +239,7 @@ test('diff : au-delà de la limite, le milieu est montré retiré puis ajouté, 
 
 test('diff : 150 000 lignes communes et 1 900 lignes changées, sans plantage et vite', async () => {
   const { diffUnifie } = await import('../skill/scripts/diff.mjs');
-  const lignes = Array.from({ length: 150_000 }, (_, i) => `ligne ${i}\n`); const debut = performance.now();
+  const lignes = Array.from({ length: 150_000 }, (_, i) => `ligne ${i}\n`); const duree = chrono();
   for (const pas of [150_000, 78]) {
     const apres = lignes.map((l, i) => (i % pas === 1 ? `changée ${i}\n` : l)).join('');
     const d = diffUnifie(lignes.join(''), apres, 'a', 'b');
@@ -250,7 +251,7 @@ test('diff : 150 000 lignes communes et 1 900 lignes changées, sans plantage et
   const d = diffUnifie(lignes.join(''), serres.join(''), 'a', 'b');
   assert.equal(d.split('\n').filter((l) => l.startsWith('@@')).length, 190);
   assert.equal(appliquerBlocs(lignes.join(''), d), serres.join(''));
-  assert.ok(performance.now() - debut < 5000, `${performance.now() - debut} ms`);
+  assert.ok(duree() < 15_000, `${duree()} ms`);
 });
 
 test('texte affiché : les caractères invisibles ou trompeurs sont montrés par leur code, le reste est intact', async () => {

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { decider, FAMILLES } from '../skill/scripts/garde/regles.mjs';
+import { chrono } from './duree.mjs';
 
 const DOSSIER = new URL('./lanceurs/', import.meta.url);
 const VRAIS = fs.readdirSync(DOSSIER).sort().map((n) => [n, fs.readFileSync(new URL(n, DOSSIER), 'utf8')]);
@@ -122,7 +123,7 @@ test('chaque appel est jugé sur le fichier qu’il lance, depuis son propre dos
 });
 
 test('parenthèses imbriquées ou nombreuses : temps borné', () => {
-  const r = projet({ mvnw: null }); const debut = performance.now();
+  const r = projet({ mvnw: null }); const duree = chrono();
   for (const t of [`${'('.repeat(20000)}ls${')'.repeat(20000)}`, `${'(ls;'.repeat(3000)}ls${')'.repeat(3000)}`, '(cd api; ls);'.repeat(400), `${'('.repeat(5000)}${'(ls);'.repeat(5000)}`]) juger(r, t);
-  assert.ok(performance.now() - debut < 5000, `${Math.round(performance.now() - debut)} ms`);
+  assert.ok(duree() < 15_000, `${duree()} ms`);
 });

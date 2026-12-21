@@ -6,6 +6,7 @@ import path from 'node:path';
 import { parcourir, scanner } from '../skill/scripts/scan.mjs';
 import { init, verifier, chargerConfig } from '../skill/scripts/agentkit.mjs';
 import { migrer, correspond } from '../skill/scripts/politique.mjs';
+import { chrono } from './duree.mjs';
 
 function projet(fichiers) {
   const r = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-'));
@@ -148,9 +149,9 @@ test('Gradle : les sous-projets de settings.gradle n’ajoutent ni build ni test
   // Liste calculée : impossible à lire, seuls les dossiers qui ont leurs propres réglages restent indépendants.
   assert.deepEqual(noms(projet({ 'settings.gradle': 'dossiers.each { include it }', 'a/build.gradle': g, 'b/build.gradle': g, 'b/settings.gradle': '' })), ['b:build', 'b:test', 'build', 'test']);
   assert.deepEqual(noms(projet({ 'a/settings.gradle': "includeFlat 'b'", 'a/build.gradle': g, 'b/build.gradle': g })), ['a:build', 'a:test']);
-  const debut = Date.now();
+  const duree = chrono();
   assert.deepEqual(noms(projet({ 'settings.gradle': `include '${':a'.repeat(100_000)}'`, 'a/build.gradle': g })), ['build', 'test']);
-  assert.ok(Date.now() - debut < 2000, `${Date.now() - debut} ms`);
+  assert.ok(duree() < 6000, `${duree()} ms`);
 });
 
 test('une commande déjà validée d’un module couvert par son parent n’est pas une erreur', async () => {

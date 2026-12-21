@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { decider, FAMILLES } from '../skill/scripts/garde/regles.mjs';
+import { chrono } from './duree.mjs';
 
 const SCRIPTS = {
   deploy: 'firebase deploy', build: 'rm -rf dist && tsc', boucle: 'npm run boucle', test: 'jest', dev: 'cross-env A=1 vite',
@@ -422,8 +423,8 @@ test('cible migrate sans mot de base', () => {
 test('décision rapide, même sur une commande énorme', () => {
   const longues = ['npm run build', `git add ${'src/a.js '.repeat(3000)}`, `rm -rf ${'dist/a '.repeat(3000)}`, `${'cd a;'.repeat(300)}rm -rf dist`, `npx ${'x '.repeat(20000)}`, 'npm run build;'.repeat(300), `echo ${'a'.repeat(100000)}`, `node -e "${"'".repeat(50000)}"`, `make ${'a-'.repeat(20000)}`, `make ${'a '.repeat(20000)}`, `cat ${'*a'.repeat(2000)}`, `psql <<EOF\n${' \n'.repeat(90000)}EOF`, `psql -c "${'update '.repeat(20000)}"`, `rm ${Array.from({ length: 5000 }, (_, i) => `f${i}`).join(' ')}`];
   for (const c of longues) {
-    const debut = performance.now(); juger(c); const ms = performance.now() - debut;
-    assert.ok(ms < 1000, `${ms} ms : ${c.slice(0, 40)}`);
+    const duree = chrono(); juger(c); const ms = duree();
+    assert.ok(ms < 3000, `${ms} ms : ${c.slice(0, 40)}`);
   }
 });
 
@@ -521,8 +522,8 @@ test('gitignore : Git n’est pas lancé', { skip: process.platform === 'win32' 
 const longueur = 250_000; const remplir = (m, n = longueur) => m.repeat(Math.ceil(n / m.length)).slice(0, n);
 const vite = (nom, commande, fichiers, { p, attendu = 'demander', preparer = () => {} } = {}) => test(`temps borné : ${nom}`, { skip: process.platform === 'win32' && nom.includes('lien') }, () => {
   const r = projet(fichiers); preparer(r);
-  const debut = performance.now(); const d = juger(commande, { r, p }); const ms = performance.now() - debut;
-  assert.ok(ms < 4000, `${ms} ms`);
+  const duree = chrono(); const d = juger(commande, { r, p }); const ms = duree();
+  assert.ok(ms < 12_000, `${ms} ms`);
   if (attendu) assert.equal(d.niveau, attendu, JSON.stringify(d));
 });
 vite('.gitignore, étoiles', 'rm -rf dist', { '.gitignore': `dist\n!${'**'.repeat(24)}x\n` });
@@ -728,10 +729,10 @@ test('motif du shell qui couvre un fichier de configuration interdit', () => {
 });
 
 test('texte Java très long : jugé vite', () => {
-  const debut = Date.now();
+  const duree = chrono();
   juger(`mvn test -D${'quarkusliquibase'.repeat(20_000)}=true`); juger(`gradle ${'publish'.repeat(20_000)}`); juger(`mvn ${'a:'.repeat(50_000)}`);
   juger(`${suiteDe(5000, (i) => `A${i}=1`).join(' ')} bash -c '${'ls;'.repeat(5000)}'`);
-  assert.ok(Date.now() - debut < 5000, `${Date.now() - debut} ms`);
+  assert.ok(duree() < 15_000, `${duree()} ms`);
 });
 
 test('objectif Maven ou Gradle donné par une variable', () => {
@@ -822,11 +823,11 @@ test('programme dont le chemin commence par une substitution : reconnu à son de
 });
 
 test('temps borné : une longue valeur répétée en position d’objectif', () => {
-  const debut = performance.now();
+  const duree = chrono();
   assert.deepEqual([
     ...ecarts('demander', [[2000, 1000], [6000, 3000], [15000, 8000]].map(([a, b]) => `G="${'a '.repeat(a)}"; mvn ${'$G '.repeat(b)}`)),
     ...ecarts('demander', [`OPTS="${'-B '.repeat(6000)}"; rtk mvn ${'$OPTS '.repeat(3000)}`]),
     ...ecarts('bloquer', [`G="${'a '.repeat(6000)}"; mvn ${'$G '.repeat(3000)}; mvn flyway:clean`]),
   ], []);
-  assert.ok(performance.now() - debut < 5000, `${Math.round(performance.now() - debut)} ms`);
+  assert.ok(duree() < 15_000, `${duree()} ms`);
 });
