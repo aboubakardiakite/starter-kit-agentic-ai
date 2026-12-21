@@ -463,7 +463,8 @@ class Interprete {
   // decouper() rend ce qui a été compris, avec le doute.
   depenser(cout) {
     this.etat.travail += cout;
-    if (this.etat.travail > TRAVAIL_MAX) throw new Error('commande trop coûteuse à analyser');
+    if (this.etat.travail > TRAVAIL_MAX) this.etat.incomplet = true;
+    if (this.etat.incomplet) throw new Error('commande trop coûteuse à analyser');
   }
 
   enregistrer(appel) { this.depenser(COUT_APPEL + appel.mots.length); this.etat.appels.push(appel); }
@@ -712,14 +713,15 @@ class Interprete {
 
 /**
  * @param {string} texte commande telle que reçue
- * @returns {{ appels: { mots: string[], entree: string, entreeInconnue: boolean, redirections: string[] }[], douteux: boolean }}
+ * @returns {{ appels: { mots: string[], entree: string, entreeInconnue: boolean, redirections: string[] }[], douteux: boolean, incomplet: boolean }}
+ * incomplet : budget de travail dépassé, des appels manquent
  */
 export function decouper(texte) {
-  const etat = { appels: [], douteux: false, affectees: new Set(), arithmetiques: 0, travail: 0 };
+  const etat = { appels: [], douteux: false, incomplet: false, affectees: new Set(), arithmetiques: 0, travail: 0 };
   try {
     new Interprete(etat).relire(String(texte ?? ''), null, 0);
   } catch {
     etat.douteux = true; // un garde-fou ne doit jamais tomber en panne sur une commande
   }
-  return { appels: etat.appels.map(({ sortie, deplacement, ...appel }) => appel), douteux: etat.douteux };
+  return { appels: etat.appels.map(({ sortie, deplacement, ...appel }) => appel), douteux: etat.douteux, incomplet: etat.incomplet };
 }

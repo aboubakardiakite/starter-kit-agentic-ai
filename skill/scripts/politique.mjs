@@ -1,4 +1,7 @@
-// Politique de garde-fous : migration de la configuration et correspondance des chemins. Aucun accès disque.
+// Politique de garde-fous : migration de la configuration et secrets protégés. Aucun accès disque.
+import { correspond } from './garde/motifs.mjs';
+
+export { correspond };
 export const NIVEAUX = ['bloquer', 'demander', 'autoriser'];
 
 const VIDE = () => ({ familles: {}, chemins: [], commandes: [], mcpLecture: [], parOutil: {} });
@@ -9,14 +12,6 @@ export function migrer(config) {
   const chemins = [...(reste.gardeFous?.chemins ?? [])];
   if (!reste.version || reste.version < 2) for (const motif of interdits) if (!chemins.some((c) => c.motif === motif)) chemins.push({ motif, niveau: 'bloquer' });
   return { ...reste, version: 2, secretsIgnores: reste.secretsIgnores ?? [], gardeFous: { ...VIDE(), ...reste.gardeFous, chemins } };
-}
-
-// Motif relatif à la racine : `*` = un segment, `**` = plusieurs. Un dossier couvre son contenu.
-export function correspond(motif, chemin) {
-  const re = motif.replace(/^\.\//, '').replace(/\/$/, '').split(/(\*\*\/|\*\*|\*)/).map((m) => (
-    m === '**/' ? '(?:.*/)?' : m === '**' ? '.*' : m === '*' ? '[^/]*' : m.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-  )).join('');
-  return new RegExp(`^${re}(/.*)?$`).test(chemin);
 }
 
 export const cheminsBloques = (gardeFous) => gardeFous.chemins.filter((c) => c.niveau === 'bloquer').map((c) => c.motif);

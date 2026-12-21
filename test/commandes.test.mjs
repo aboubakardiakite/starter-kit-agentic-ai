@@ -21,8 +21,8 @@ test('exemples du plan', () => {
 });
 
 test('forme exacte du résultat', () => {
-  assert.deepEqual(decouper('ls -a'), { appels: [{ mots: ['ls', '-a'], entree: '', entreeInconnue: false, redirections: [] }], douteux: false });
-  for (const t of ['', '   ', '\n\n', '# rm x', 'A=1']) assert.deepEqual(decouper(t), { appels: [], douteux: false });
+  assert.deepEqual(decouper('ls -a'), { appels: [{ mots: ['ls', '-a'], entree: '', entreeInconnue: false, redirections: [] }], douteux: false, incomplet: false });
+  for (const t of ['', '   ', '\n\n', '# rm x', 'A=1']) assert.deepEqual(decouper(t), { appels: [], douteux: false, incomplet: false });
 });
 
 test('séparateurs et commentaires', () => {
@@ -200,4 +200,10 @@ test('ne lève jamais et finit vite sur toute entrée', () => {
   }
   for (const v of [undefined, null, 3, {}]) assert.equal(typeof decouper(v).douteux, 'boolean');
   assert.ok(Date.now() - debut < 20000, `${Date.now() - debut} ms`);
+});
+
+test('incomplet : seulement quand le budget de travail est dépassé', () => {
+  const r = decouper(`echo '${'a;'.repeat(3000)}' | { ${'sh;'.repeat(3000)} }`);
+  assert.deepEqual([r.douteux, r.incomplet], [true, true]);
+  for (const t of ['ls', 'eval "$X"', 'rm "non fermé']) assert.equal(decouper(t).incomplet, false, t);
 });

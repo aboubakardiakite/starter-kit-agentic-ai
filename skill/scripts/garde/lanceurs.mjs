@@ -1,0 +1,193 @@
+// Programmes qui en lancent un autre : npx, docker exec, ssh… et scripts de package.json.
+import fs from 'node:fs';
+import path from 'node:path';
+import { correspondTexte } from './motifs.mjs';
+import { finOptions, lireDocker, parmi } from './programmes.mjs';
+
+const JAMAIS = () => false;
+export const citer = (mot) => `'${mot.replace(/'/g, "'\\''")}'`;
+const enTexte = (mots) => mots.map(citer).join(' ');
+
+// --- Commande interne d'un lanceur ---
+
+// Paquets npm dont la commande porte un autre nom.
+const PAQUETS = { 'firebase-tools': 'firebase', 'netlify-cli': 'netlify', 'aws-cdk': 'cdk', 'sequelize-cli': 'sequelize', 'typeorm-ts-node-commonjs': 'typeorm', 'typeorm-ts-node-esm': 'typeorm', 'del-cli': 'del' };
+const sansVersion = (m) => { const nom = /^(?:@[\w.-]+\/)?([\w.-]+)(?:@[^/]*)?$/.exec(m)?.[1] ?? m; return Object.hasOwn(PAQUETS, nom) ? PAQUETS[nom] : nom; };
+
+const NPX_VALEUR = parmi('-p --package --cache --userconfig -w --workspace -C --dir --cwd --filter -F --prefix');
+const DOCKER_DRAPEAU = parmi('--detach --interactive --tty --rm --init --privileged --read-only --publish-all --no-healthcheck --sig-proxy --oom-kill-disable --quiet --build --no-deps --no-TTY --service-ports --use-aliases --quiet-pull --remove-orphans --help');
+const SSH_VALEUR = 'BbcDEeFIiJLlmOopQRSWw';
+const lettreFinale = (option, prend) => { const k = [...option].findIndex((l, i) => i > 0 && prend(l)); return k > 0 && k === option.length - 1; };
+const dockerValeur = (a) => (a.startsWith('--') ? !a.includes('=') && !DOCKER_DRAPEAU(a) : lettreFinale(a, (l) => !'ditPqT'.includes(l)));
+const sshValeur = (a) => lettreFinale(a, (l) => SSH_VALEUR.includes(l));
+
+// Lanceurs simples : sous-commandes à retirer (null : aucune) et options suivies d'une valeur.
+const SIMPLES = {
+  bundle: { sous: ['exec'] }, poetry: { sous: ['run'] }, pipenv: { sous: ['run'] }, uv: { sous: ['run'], valeur: parmi('--with --python -p --project --directory --extra --group --env-file') },
+  corepack: { sous: null }, shx: { sous: null }, busybox: { sous: null },
+  'cross-env': { sous: null }, 'cross-env-shell': { sous: null }, dotenv: { sous: null, valeur: parmi('-e -v -c') }, 'env-cmd': { sous: null, valeur: parmi('-f --file -e --environments') },
+};
+
+// Script donné par -c, --command ou --command=. null s'il est absent.
+function scriptDonne(args, courte = /^-[a-zA-Z]*c$/, longue = '--command') {
+  const k = args.findIndex((a) => courte.test(a) || a === longue || a.startsWith(`${longue}=`));
+  if (k < 0) return null;
+  return args[k].startsWith(`${longue}=`) ? args[k].slice(longue.length + 1) : args[k + 1] ?? '';
+}
+
+function npx(args) {
+  const i = finOptions(args, (a) => NPX_VALEUR(a) || /^(-c|--call)$/.test(a));
+  const script = scriptDonne(args.slice(0, i), /^-c$/, '--call');
+  if (script !== null) return { avant: [], texte: script };
+  return i < args.length ? { avant: [], texte: enTexte([sansVersion(args[i]), ...args.slice(i + 1)]) } : null;
+}
+
+// Rend { avant: mots propres au lanceur, texte: commande lancée, distant } ou null si rien n'est lancé.
+// distant : la commande s'exécute dans un conteneur ou sur une autre machine.
+export function deballer(nom, args, entree = '') {
+  if (nom === 'npx' || nom === 'bunx' || nom === 'pnpx') return npx(args);
+  if (/^(npm|pnpm|yarn|bun)$/.test(nom)) {
+    const i = finOptions(args, NPX_VALEUR);
+    const lance = { npm: ['exec', 'x'], pnpm: ['exec', 'dlx'], yarn: ['exec', 'dlx', 'node'], bun: ['x'] }[nom];
+    if (!lance.includes(args[i])) return null;
+    return npx(args.slice(args[i] === 'node' ? i : i + 1));
+  }
+  const docker = lireDocker(nom, args);
+  if (docker) {
+    if (docker.sous !== 'exec' && docker.sous !== 'run') return null;
+    const { reste } = docker; const i = finOptions(reste, dockerValeur);
+    const k = reste.slice(0, i).findIndex((a) => a.startsWith('--entrypoint'));
+    const entree0 = k < 0 ? [] : [reste[k].split('=')[1] ?? reste[k + 1]];
+    const mots = [...entree0, ...reste.slice(i + 1)];
+    return { avant: reste.slice(0, i), texte: enTexte(mots), distant: true };
+  }
+  if (nom === 'kubectl' && args.includes('exec')) {
+    const k = args.indexOf('--');
+    return k < 0 ? null : { avant: args.slice(0, k), texte: enTexte(args.slice(k + 1)), distant: true };
+  }
+  if (nom === 'ssh') {
+    let i = finOptions(args, sshValeur) + 1;
+    i += finOptions(args.slice(i), sshValeur); // options après l'hôte
+    // ssh joint les mots, l'autre machine les relit ; sans commande, elle lit l'entrée.
+    return { avant: args.slice(0, i), texte: args.slice(i).join(' ') || entree, distant: true };
+  }
+  if (nom === 'su' || nom === 'fish') {
+    const script = scriptDonne(args);
+    return script === null ? null : { avant: [], texte: script };
+  }
+  if (nom === 'watch') {
+    const i = finOptions(args, parmi('-n --interval -q --equexit'));
+    return i < args.length ? { avant: [], texte: args.slice(i).join(' ') } : null;
+  }
+  if (nom === 'rtk') {
+    const i = finOptions(args, JAMAIS);
+    const mots = args.slice(/^(proxy|err|test|summary)$/.test(args[i]) ? i + 1 : i);
+    return mots.length ? { avant: [], texte: enTexte(mots) } : null;
+  }
+  // run-s a b, concurrently "npm:a" "cmd" : plusieurs commandes à la suite.
+  if (/^(run-s|run-p|npm-run-all\d?)$/.test(nom)) return { avant: [], texte: args.filter((a) => !a.startsWith('-')).map((a) => `npm run ${citer(a)}`).join('\n') };
+  if (nom === 'concurrently' || nom === 'conc') return { avant: [], texte: args.slice(finOptions(args, parmi('-n --names -c --prefix-colors -p --prefix -s --success -l'))).map((a) => a.replace(/^npm:/, 'npm run ')).join('\n') };
+  if (Object.hasOwn(SIMPLES, nom)) {
+    const { sous, valeur = JAMAIS } = SIMPLES[nom];
+    let i = finOptions(args, valeur);
+    if (sous) { if (!sous.includes(args[i])) return null; i += 1; i += finOptions(args.slice(i), valeur); }
+    while (/^\w+=/.test(args[i] ?? '')) i += 1; // cross-env A=1 commande
+    if (args[i] === '--') i += 1;
+    return i < args.length ? { avant: [], texte: nom === 'cross-env-shell' ? args.slice(i).join(' ') : enTexte(args.slice(i)) } : null;
+  }
+  return null;
+}
+
+// --- Scripts de package.json ---
+
+const GESTIONNAIRE_VALEUR = parmi('--prefix -C --dir --cwd -w --workspace --filter -F --loglevel --reporter --config');
+const RACCOURCIS = { t: 'test', tst: 'test', test: 'test', start: 'start', stop: 'stop', restart: 'restart' };
+// Sous-commandes qui ne sont pas des scripts. Pour npm, tout ce qui n'est ni `run` ni un raccourci.
+const INTERNES = {
+  pnpm: parmi('add install i update up upgrade remove rm uninstall un link ln unlink import rebuild rb prune fetch patch patch-commit patch-remove audit list ls ll la outdated why licenses exec dlx create init publish pack config c get set store root bin env setup self-update server cache approve-builds dedupe help view info whoami login logout version'),
+  yarn: parmi('add install remove up upgrade upgrade-interactive init link unlink config cache info list outdated why audit pack publish global create set plugin constraints dedupe explain rebuild workspaces version versions bin node npm patch patch-commit policies import licenses login logout owner tag team search unplug autoclean check help exec dlx generate-lock-entry'),
+  bun: parmi('install i add a remove rm update outdated link unlink pm patch init create c build x test upgrade repl publish info why audit exec help'),
+};
+
+// Lecture de la ligne : { script, suite, dossiers, filtres, tous, direct } ou null si aucun script n'est lancé.
+export function lireScript(nom, args) {
+  if (!/^(npm|pnpm|yarn|bun)$/.test(nom)) return null;
+  const lu = { dossiers: [], filtres: [], tous: false, direct: false };
+  const noter = (options) => options.forEach((o, k) => {
+    const [cle, colle] = o.split(/=(.*)/s); const valeur = colle ?? options[k + 1];
+    if (/^(--prefix|-C|--dir|--cwd)$/.test(cle)) lu.dossiers.push(valeur ?? '');
+    else if (/^(-w|--workspace|--filter|-F)$/.test(cle) && !(nom === 'pnpm' && /^(-w|--workspace)/.test(cle))) lu.filtres.push(valeur ?? '');
+    else if (/^(-r|--recursive|--workspaces|-ws)$/.test(cle)) lu.tous = true;
+  });
+  const valeur = nom === 'pnpm' ? (a) => a !== '-w' && GESTIONNAIRE_VALEUR(a) : GESTIONNAIRE_VALEUR;
+  let suite = args;
+  const avancer = () => { const i = finOptions(suite, valeur); noter(suite.slice(0, i)); suite = suite.slice(i); };
+  avancer();
+  if (nom === 'yarn' && suite[0] === 'workspace') { lu.filtres.push(suite[1] ?? ''); suite = suite.slice(2); }
+  const [sous] = suite;
+  if (sous === undefined) return null;
+  if (/^(run|run-script|rum|urn)$/.test(sous) && (nom === 'npm' || sous.startsWith('run'))) {
+    suite = suite.slice(1); avancer();
+    if (suite[0] === undefined) return null;
+    [lu.script] = suite; lu.direct = nom !== 'npm';
+  } else if (nom === 'npm') {
+    if (!Object.hasOwn(RACCOURCIS, sous)) return null;
+    lu.script = RACCOURCIS[sous];
+  } else {
+    if (INTERNES[nom](sous) || (nom === 'bun' && /[./]/.test(sous))) return null;
+    lu.script = sous; lu.direct = true;
+  }
+  if (nom === 'bun' && /\.\w+$/.test(lu.script)) return null; // bun run fichier.ts
+  suite = suite.slice(1);
+  const fin = suite.indexOf('--');
+  if (nom === 'npm') { // npm garde pour lui les options placées avant « -- »
+    const siennes = suite.slice(0, fin < 0 ? suite.length : fin);
+    noter(siennes);
+    lu.suite = [...siennes.filter((a, i) => !a.startsWith('-') && !valeur(siennes[i - 1])), ...(fin < 0 ? [] : suite.slice(fin + 1))];
+  } else lu.suite = suite.filter((a, i) => i !== fin);
+  return lu;
+}
+
+// package.json le plus proche en remontant : { dossier, scripts, nom, espaces }, null s'il n'y en a pas, scripts null s'il est illisible.
+export function lirePaquet(dossier, remonter = true) {
+  for (let d = dossier; ;) {
+    const fichier = path.join(d, 'package.json');
+    if (fs.existsSync(fichier)) {
+      try {
+        const p = JSON.parse(fs.readFileSync(fichier, 'utf8').replace(/^\uFEFF/, ''));
+        return { dossier: d, nom: String(p.name ?? ''), scripts: p.scripts ?? {}, espaces: p.workspaces?.packages ?? p.workspaces ?? [] };
+      } catch { return { dossier: d, nom: '', scripts: null, espaces: [] }; }
+    }
+    const parent = path.dirname(d);
+    if (!remonter || parent === d) return null;
+    d = parent;
+  }
+}
+
+const PAQUETS_MAX = 300;
+// Paquets d'un dépôt à plusieurs paquets, d'après `workspaces` ou pnpm-workspace.yaml.
+export function listerPaquets(racine) {
+  let motifs = lirePaquet(racine, false)?.espaces ?? [];
+  if (!Array.isArray(motifs)) motifs = [];
+  try { motifs = [...motifs, ...[...fs.readFileSync(path.join(racine, 'pnpm-workspace.yaml'), 'utf8').matchAll(/^\s*-\s*['"]?([^'"#\s]+)/gm)].map((m) => m[1])]; } catch { /* pas de pnpm */ }
+  const dossiers = new Set();
+  for (const m of motifs.filter((x) => typeof x === 'string' && !x.startsWith('!'))) {
+    const parent = /^(.*?)\/?\*{1,2}$/.exec(m)?.[1];
+    if (parent === undefined) { dossiers.add(path.resolve(racine, m)); continue; }
+    try { for (const e of fs.readdirSync(path.resolve(racine, parent))) dossiers.add(path.resolve(racine, parent, e)); } catch { /* dossier absent */ }
+  }
+  return [...dossiers].slice(0, PAQUETS_MAX).map((d) => lirePaquet(d, false)).filter(Boolean);
+}
+
+export const designe = (filtre, paquet, dossier) => {
+  const f = filtre.replace(/^(\.\.\.)?\^?|\^?(\.\.\.)?$/g, '');
+  return paquet.dossier === path.resolve(dossier, f) || correspondTexte(f, paquet.nom) || paquet.nom.endsWith(`/${f}`);
+};
+
+// Textes exécutés par un script, avec ses étapes pre et post. null si le script n'existe pas.
+export function contenuScript(scripts, nom, suite) {
+  const noms = Object.keys(scripts).filter((n) => correspondTexte(nom, n));
+  if (!noms.length) return null;
+  const lire = (n) => (Object.hasOwn(scripts, n) && typeof scripts[n] === 'string' ? [scripts[n]] : []);
+  return noms.flatMap((n) => [...lire(`pre${n}`), ...lire(n).map((t) => [t, ...suite.map(citer)].join(' ')), ...lire(`post${n}`)]);
+}
