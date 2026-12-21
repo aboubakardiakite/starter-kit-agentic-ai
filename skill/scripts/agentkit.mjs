@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scanner } from './scan.mjs';
@@ -9,52 +8,17 @@ import adapters from './adapters/index.mjs';
 import { dansDepot, GARDE } from './adapters/hooks.mjs';
 import { FAMILLES } from './garde/regles.mjs';
 import { Erreur } from './erreur.mjs';
-import { aDesRegles, cheminsBloques, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes } from './politique.mjs';
+import { cible, ecrire, joli, lire, lireJson, sha, unix } from './fichiers.mjs';
+import { verifierPlan } from './verification.mjs';
+import { aDesRegles, consignes, controlerPolitique, migrer, politiqueActive, proposer, resumer, secretsExposes } from './politique.mjs';
 
 const DEBUT = '<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->';
 const FIN = '<!-- agentkit:fin -->';
 const ACCES = ['lecture', 'edition', 'complet'];
-const LIGNES_MAX = 60;
-const KO_MAX = 40;
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
 const DOSSIER_GARDE = path.posix.dirname(GARDE);
 const POLITIQUE = '.agentkit/politique.json';
 const MANIFESTE = '.agentkit/manifeste.json';
-
-const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const unix = (s) => s.replace(/\r\n/g, '\n'); // Git peut convertir les fins de ligne sous Windows
-const joli = (o) => JSON.stringify(o, null, 2) + '\n';
-const lire = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
-// Écrit à côté puis renomme : un échec laisse l'ancien fichier intact. Les droits et les liens symboliques sont gardés.
-function ecrire(f, s) {
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  const etat = fs.statSync(f, { throwIfNoEntry: false });
-  if (etat) fs.accessSync(f, fs.constants.W_OK); // renommer ignorerait la lecture seule
-  const final = etat ? fs.realpathSync(f) : f;
-  const temporaire = `${final}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(temporaire, s, { flag: 'wx', mode: etat?.mode });
-    if (etat) fs.chmodSync(temporaire, etat.mode);
-    fs.renameSync(temporaire, final);
-  } catch (e) { fs.rmSync(temporaire, { force: true }); throw e; }
-}
-function lireJson(racine, rel, defaut) {
-  const t = lire(path.join(racine, rel));
-  if (t === null) return defaut;
-  try { return JSON.parse(t.replace(/^\uFEFF/, '')); } catch (e) { throw new Erreur(`${rel} n'est pas un JSON valide : ${e.message}`); }
-}
-
-// Interdit d'écrire hors du projet, y compris à travers un lien symbolique.
-function cible(racine, rel) {
-  const abs = path.resolve(racine, rel);
-  let p = abs;
-  while (!fs.lstatSync(p, { throwIfNoEntry: false })) p = path.dirname(p);
-  let reel;
-  try { reel = fs.realpathSync(p); } catch { throw new Erreur(`${rel} sort du projet ou suit un lien cassé`); }
-  const hors = path.relative(fs.realpathSync(racine), reel);
-  if (hors.startsWith('..') || path.isAbsolute(hors)) throw new Erreur(`${rel} sort du projet`);
-  return abs;
-}
 
 function verifierOutils(outils) {
   if (!Array.isArray(outils) || !outils.length) throw new Erreur('Aucune IA choisie. Exemple : init --outils claude,copilot,codex');
@@ -277,30 +241,7 @@ export function appliquer(racine, code, remplacer) {
   return ecrits.map((p) => p.rel);
 }
 
-export function verifier(racine) {
-  const r = planifier(racine);
-  const erreurs = []; const alertes = [];
-  for (const p of r.plan) {
-    if (p.etat === 'conflit') erreurs.push(`${p.rel} a été modifié à la main`);
-    else if (p.etat !== 'identique') erreurs.push(`${p.rel} n'est pas à jour`);
-  }
-  const scan = scanner(racine);
-  const vus = scan.commandes;
-  for (const x of secretsExposes(r.config, scan)) alertes.push(`Secret non protégé : ${x}`);
-  for (const d of scan.illisibles) alertes.push(`Dossier illisible, non analysé : ${d}`);
-  for (const f of scan.fichiersIA) if (f.ko > KO_MAX) alertes.push(`${f.chemin} pèse ${f.ko} Ko et peut être chargé à chaque session : à alléger`);
-  for (const [nom, v] of Object.entries(r.config.commandes)) {
-    if (v.statut === 'valide' && v.source !== 'utilisateur' && !vus[nom]) erreurs.push(`commande ${nom} introuvable dans ${v.source}`);
-  }
-  const texte = lire(path.join(racine, 'AGENTS.md')) ?? '';
-  for (const [, ref] of texte.matchAll(/`([\w.@-]+(?:\/[\w.@-]+)+\/?)`/g)) {
-    if (!cheminsBloques(r.config.gardeFous).includes(ref) && !fs.existsSync(path.join(racine, ref))) alertes.push(`AGENTS.md cite ${ref}, qui n'existe pas`);
-  }
-  if (r.lignes > LIGNES_MAX) alertes.push(`section générée de ${r.lignes} lignes, viser ${LIGNES_MAX} au maximum`);
-  for (const f of r.orphelins) alertes.push(`${f} ne correspond plus à la configuration, à supprimer si inutile`);
-  for (const a of r.attente) alertes.push(`en attente de validation : ${a}`);
-  return { erreurs, alertes };
-}
+export const verifier = (racine) => verifierPlan(racine, planifier(racine));
 
 export function nouvelAgent(racine, nom, { description = '', acces = 'lecture', instructions = '' }) {
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(nom ?? '')) throw new Erreur('Nom invalide : minuscules, chiffres et tirets, ex. relecteur-migrations');
