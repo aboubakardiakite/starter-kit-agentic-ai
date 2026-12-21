@@ -14,6 +14,11 @@ const FERMANTS = new Set(['}', 'fi', 'done', 'esac']);
 const NEUTRES = new Set(['then', 'do', 'else', 'elif', '!', 'function', 'coproc']);
 const DECLARATIONS = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash']);
+// Options des shells. Toute autre option rend le résultat douteux : le script pourrait être ailleurs que là où on le lit.
+const LONGUES_SHELL = new Set(['login', 'noprofile', 'norc', 'posix', 'noediting', 'verbose', 'restricted']);
+const LONGUES_VALEUR = new Set(['rcfile', 'init-file', 'emulate']);
+const LETTRES_SHELL = 'abcefhiklmnoprstuvxBCDEHIOPTV';
+const LETTRES_ZSH = 'acdefghiklmnoprstuvwxyBCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 const AFFECTATION = /^([A-Za-z_]\w*)(\[[^\]]*\])?\+?=/;
 const ENTREE_STANDARD = /^\/(dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/;
 
@@ -618,21 +623,28 @@ class Interprete {
   }
 
   executerShell(nom, mots, args, entree, niveau) {
+    const zsh = nom === 'zsh'; const connues = zsh ? LETTRES_ZSH : LETTRES_SHELL;
     let script = false; let standard = false; let i = 0;
+    let longuePossible = !zsh; // bash accepte « -login » comme « --login », mais seulement avant toute option courte
     for (; i < args.length; i += 1) {
       const option = args[i].texte;
       if (option === '--' || option === '-') { i += 1; break; }
-      if (/^--(version|help)$/.test(option)) return this.emettre(mots, entree);
-      if (/^--(rcfile|init-file|emulate)$/.test(option)) { i += 1; continue; }
-      if (option.startsWith('--')) continue;
-      if (!/^[-+]./.test(option)) break;
-      // -o prend un nom d'option : le mot suivant (un par « o »), ou pour zsh et ksh la fin du même mot.
-      const colle = ['zsh', 'ksh'].includes(nom) ? /^([^o]*)o./.exec(option) : null;
-      const lettres = colle ? colle[1] : option;
-      if (option[0] === '-' && lettres.includes('c')) script = true;
+      if (!/^[-+]./s.test(option)) break;
+      const longue = option.startsWith('--') ? option.slice(2) : longuePossible && option[0] === '-' && option.slice(1);
+      if (longue === 'version' || longue === 'help') return this.emettre(mots, entree);
+      if (LONGUES_VALEUR.has(longue)) { i += 1; continue; }
+      if (LONGUES_SHELL.has(longue)) continue;
+      if (option.startsWith('--')) { this.douter(); continue; }
+      longuePossible = false;
+      // -o prend un nom d'option : le mot suivant (un par « o », et par « O » sauf pour zsh), ou pour zsh et ksh la fin du même mot.
+      const colle = zsh || nom === 'ksh' ? /^([^o]*)o./s.exec(option) : null;
+      const lettres = (colle ? colle[1] : option).slice(1);
+      if (colle || [...lettres].some((l) => !connues.includes(l))) this.douter();
+      if (lettres.includes('c')) script = true;
       if (lettres.includes('s')) standard = true;
-      if (!colle) i += lettres.match(/[oO]/g)?.length ?? 0;
+      if (!colle) i += lettres.match(zsh ? /o/g : /[oO]/g)?.length ?? 0;
     }
+    if (i > args.length) this.douter(); // valeur d'option absente
     const cible = args[i]; const extra = args.slice(i + 1);
     if (script) {
       if (!cible || niveau >= RELECTURE_MAX) { this.douter(); return this.emettre(mots, entree); }

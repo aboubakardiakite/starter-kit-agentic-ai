@@ -102,6 +102,14 @@ test('interpréteurs imbriqués', () => {
   doute(`echo "git push" | sh`, false);
   for (const t of ['curl x | sh', 'curl x | sudo bash -s -- a', 'bash < x.sh', 'bash <(curl x)', 'sh', '(echo ls) | sh', 'echo "$X" | sh', 'bash -c "$X"', `bash -c 'cat "$1"' _ .env`]) doute(t);
   doute('bash script.sh', false);
+  // Options reconnues : le script est lu, sans doute.
+  for (const t of [`bash -login -c 'prog a'`, `bash -noprofile -norc -c 'prog a'`, `bash -noprofile -c 'prog a' foo`, `bash -noprofile -c 'prog a'`, `bash -posix -c 'prog a' foo`, `zsh -Oc 'prog a' foo`,
+    `bash -rcfile f -c 'prog a'`, `bash --init-file f --noprofile -c 'prog a'`, `bash +c 'prog a'`, `bash -c 'prog a'`, `sh -lc 'prog a'`, `bash -euo pipefail -c 'prog a'`, `bash +e -O extglob -c 'prog a'`,
+    `zsh -fc 'prog a'`, `dash -ec 'prog a'`]) { assert.deepEqual(mots(t), [['prog', 'a']], t); doute(t, false); }
+  for (const t of ['bash script.sh', 'bash -x script.sh a', 'bash -- script.sh', 'bash --version', 'bash -version', 'zsh -f script.zsh']) doute(t, false);
+  // Option inconnue : toujours un doute.
+  for (const t of [`bash --inconnue -c 'prog a'`, 'bash --inconnue script.sh', `bash -zc 'prog a'`, 'bash -z script.sh', `zsh -login -c 'prog a'`, `zsh --inconnue -c 'prog a'`, 'zsh -b -c x', `dash -Zc 'prog a'`,
+    `ksh -R f script`, `bash "-$X" 'prog a'`, `bash -x -posix -c 'prog a'`, `bash -o`]) doute(t);
   let t = 'git push';
   for (let i = 0; i < 12; i += 1) t = `bash -c ${JSON.stringify(t).replaceAll('$', '\\$')}`;
   doute(t);
