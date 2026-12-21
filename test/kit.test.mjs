@@ -31,7 +31,7 @@ test('scan : modules, secrets sans contenu', () => {
   assert.ok(!JSON.stringify(s).includes('abc'));
 });
 
-test('seul ce qui est validé est généré, et rien sans le bon code', () => {
+test('seul ce qui est validé est généré, et rien sans le bon code', async () => {
   const r = projet(NODE); init(r, TOUS);
   regler(r, (c) => { c.commandes.test.statut = 'valide'; });
   brouillon(r);
@@ -44,7 +44,7 @@ test('seul ce qui est validé est généré, et rien sans le bon code', () => {
   assert.match(lire(r, 'AGENTS.md'), /npm run test/);
   assert.doesNotMatch(lire(r, 'AGENTS.md'), /npm run build/);
   assert.ok(JSON.parse(lire(r, '.claude/settings.json')).permissions.deny.includes('Read(.env)'));
-  assert.deepEqual(verifier(r).erreurs, []);
+  assert.deepEqual((await verifier(r)).erreurs, []);
 });
 
 test('le texte et les réglages existants sont conservés', () => {
@@ -56,15 +56,15 @@ test('le texte et les réglages existants sont conservés', () => {
   assert.equal(lire(r, 'CLAUDE.md').match(/@AGENTS/g).length, 1);
 });
 
-test('AGENTS.md et CLAUDE.md déjà remplis : seule la section est ajoutée, une fois', () => {
+test('AGENTS.md et CLAUDE.md déjà remplis : seule la section est ajoutée, une fois', async () => {
   const r = projet({ ...NODE, 'AGENTS.md': 'Doc A\n', 'CLAUDE.md': `Doc C\n${'x'.repeat(50000)}\n` });
   init(r, ['claude']); poser(r);
   const c = lire(r, 'CLAUDE.md');
   assert.match(c, /^Doc C/);
   assert.doesNotMatch(c, /@AGENTS\.md/);
   assert.equal(c.match(/agentkit:debut/g).length, 1);
-  assert.deepEqual(verifier(r).erreurs, []);
-  assert.match(verifier(r).alertes.join(), /CLAUDE\.md pèse 49 Ko/);
+  assert.deepEqual((await verifier(r)).erreurs, []);
+  assert.match((await verifier(r)).alertes.join(), /CLAUDE\.md pèse 49 Ko/);
 });
 
 test('scan : pas de doublon natif ni de sous-module Gradle', () => {
@@ -87,22 +87,22 @@ test('un agent est traduit pour chaque IA', () => {
   assert.match(lire(r, '.codex/agents/relecteur.toml'), /Ne modifie aucun fichier/);
 });
 
-test('une modification à la main bloque tout, sauf remplacement demandé', () => {
+test('une modification à la main bloque tout, sauf remplacement demandé', async () => {
   const r = projet(NODE); init(r, ['claude']); agent(r); poser(r);
   const f = '.claude/agents/relecteur.md';
   fs.appendFileSync(path.join(r, f), 'ajout');
   assert.throws(() => poser(r), /Modifié à la main/);
-  assert.match(verifier(r).erreurs.join(), /modifié à la main/);
+  assert.match((await verifier(r)).erreurs.join(), /modifié à la main/);
   appliquer(r, planifier(r, [f]).code, [f]);
   assert.doesNotMatch(lire(r, f), /ajout/);
 });
 
-test('verifier repère une commande disparue et un agent orphelin', () => {
+test('verifier repère une commande disparue et un agent orphelin', async () => {
   const r = projet(NODE); init(r, TOUS); agent(r);
   regler(r, (c) => { c.commandes.test.statut = 'valide'; }); poser(r);
   fs.writeFileSync(path.join(r, 'package.json'), '{}');
   regler(r, (c) => { c.outils = ['claude']; });
-  const v = verifier(r);
+  const v = (await verifier(r));
   assert.match(v.erreurs.join(), /commande test introuvable/);
   assert.match(v.alertes.join(), /relecteur\.toml/);
 });

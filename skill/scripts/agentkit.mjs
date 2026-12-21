@@ -299,11 +299,11 @@ const AIDE = `agentkit : instructions et agents IA, validés par l'utilisateur
   nouvel-agent <nom> [--description …] [--acces lecture|edition|complet] [--instructions …]
   brouillon [--remplacer a,b]         montre les changements et donne un code
   appliquer --code <code> [--remplacer a,b]
-  verifier                            signale ce qui n'est plus à jour
+  verifier                            signale ce qui n'est plus à jour et prouve que les garde-fous refusent
 
   --racine <dossier>                  projet visé (dossier courant par défaut)`;
 
-function principal(argv) {
+async function principal(argv) {
   const [commande, ...reste] = argv;
   const opts = {}; const libres = [];
   for (let i = 0; i < reste.length; i++) {
@@ -332,10 +332,15 @@ function principal(argv) {
       break;
     }
     case 'verifier': {
-      const { erreurs, alertes } = verifier(racine);
+      const { erreurs, alertes, preuves } = await verifier(racine);
       erreurs.forEach((e) => console.log(`ERREUR ${e}`));
       alertes.forEach((a) => console.log(`ALERTE ${a}`));
-      if (!erreurs.length && !alertes.length) console.log('Tout est à jour.');
+      preuves.forEach((p) => console.log(`PREUVE ${p}`));
+      if (!erreurs.length) console.log('Tout est à jour.');
+      if (!erreurs.length && preuves.length) {
+        console.log('Contrôle vérifié. Reste à confirmer que ton IA l\'a chargé :');
+        for (const o of chargerConfig(racine).outils) console.log(`- ${adapters[o].nom} : ${adapters[o].hooks.activer}`);
+      }
       process.exitCode = erreurs.length ? 1 : 0; break;
     }
     default: console.log(AIDE); if (commande && commande !== 'aide' && commande !== '--help') process.exitCode = 1;
@@ -343,7 +348,7 @@ function principal(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  try { principal(process.argv.slice(2)); } catch (e) {
+  try { await principal(process.argv.slice(2)); } catch (e) {
     if (!(e instanceof Erreur)) throw e;
     console.error(`Erreur : ${e.message}`); process.exitCode = 1;
   }

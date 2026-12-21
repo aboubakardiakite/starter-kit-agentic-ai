@@ -50,12 +50,12 @@ test('deploy compte seulement dans les scripts de package.json', () => {
   assert.deepEqual(indices('null'), []);
 });
 
-test('un dossier illisible, racine comprise, est nommé dans init et verifier', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+test('un dossier illisible, racine comprise, est nommé dans init et verifier', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
   const r = projet({ ...NODE, 'prive/x': '' }); init(r, ['claude']);
   fs.chmodSync(path.join(r, 'prive'), 0);
   try {
     assert.match(init(r).infos.join('\n'), /Dossier illisible, non analysé : prive$/m);
-    assert.match(verifier(r).alertes.join('\n'), /Dossier illisible, non analysé : prive$/m);
+    assert.match((await verifier(r)).alertes.join('\n'), /Dossier illisible, non analysé : prive$/m);
   } finally { fs.chmodSync(path.join(r, 'prive'), 0o755); }
   fs.chmodSync(r, 0o300);
   try { assert.match(init(r).infos.join('\n'), /Dossier illisible, non analysé : \.$/m); } finally { fs.chmodSync(r, 0o755); }
@@ -68,17 +68,17 @@ test('indices de base de données et de déploiement', () => {
   assert.deepEqual(indices.deploiement.sort(), ['firebase.json', 'infra/main.tf', 'k8s/', 'package.json']);
 });
 
-test('un secret apparu après init est signalé, sauf s\'il est ignoré', () => {
+test('un secret apparu après init est signalé, sauf s\'il est ignoré', async () => {
   const r = projet(NODE); init(r, ['claude']);
   fs.writeFileSync(path.join(r, '.env'), 'X=1');
   assert.doesNotMatch(init(r).infos.join(), /Secret non protégé/, 'couvert par la famille secrets');
   regler(r, (c) => { c.gardeFous.familles = {}; });
   assert.match(init(r).infos.join(), /Secret non protégé : \.env/);
-  assert.match(verifier(r).alertes.join(), /Secret non protégé : \.env/);
+  assert.match((await verifier(r)).alertes.join(), /Secret non protégé : \.env/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r, '.agentkit/config.json'))).gardeFous.chemins, []);
   regler(r, (c) => { c.secretsIgnores = ['.env']; });
   assert.doesNotMatch(init(r).infos.join(), /Secret non protégé/);
-  assert.doesNotMatch(verifier(r).alertes.join(), /Secret non protégé/);
+  assert.doesNotMatch((await verifier(r)).alertes.join(), /Secret non protégé/);
 });
 
 test('init protège les secrets trouvés par la famille secrets, sans doublon', () => {

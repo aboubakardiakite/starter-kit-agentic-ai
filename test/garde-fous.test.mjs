@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { init, planifier, brouillon, appliquer, verifier } from '../skill/scripts/agentkit.mjs';
 import { migrer, proposer, politiqueActive, secretsExposes } from '../skill/scripts/politique.mjs';
 import adapters from '../skill/scripts/adapters/index.mjs';
+import { FAMILLES } from '../skill/scripts/garde/regles.mjs';
+import { lireAction } from '../skill/scripts/garde/formats.mjs';
+import { entreeHook } from '../skill/scripts/verification.mjs';
 
 const KIT = fileURLToPath(new URL('../skill/scripts/agentkit.mjs', import.meta.url));
 const SOURCE = fileURLToPath(new URL('../skill/scripts/garde', import.meta.url));
@@ -54,11 +57,11 @@ test('init propose les familles utiles au projet, selon les indices du scan', ()
   assert.deepEqual(familles(init(projet({ 'a/schema.sql': '' }), TOUS).config), [...TOUJOURS, 'base-modification', 'base-suppression'].sort());
 });
 
-test('un secret trouvé est couvert par la famille, sans doublon dans chemins', () => {
+test('un secret trouvé est couvert par la famille, sans doublon dans chemins', async () => {
   const r = equiper({ ...PAQUET, '.env': 'X=1' });
   assert.deepEqual(json(r, '.agentkit/config.json').gardeFous.chemins, []);
   assert.match(lire(r, 'AGENTS.md'), /## Ne jamais lire ni modifier\n\n- .*`\.env`.*`\.env\.example`/);
-  assert.doesNotMatch(verifier(r).alertes.join(), /Secret non protégé|AGENTS\.md cite/);
+  assert.doesNotMatch((await verifier(r)).alertes.join(), /Secret non protégé|AGENTS\.md cite/);
 });
 
 test('configuration existante sans familles : proposées une fois, choix ensuite respectés', () => {
@@ -120,7 +123,7 @@ test('un garde-fou mal écrit est refusé, car il serait inactif sans le dire', 
 
 // --- Installation ---
 
-test('après appliquer : la copie installée décide pour chaque IA', () => {
+test('après appliquer : la copie installée décide pour chaque IA', async () => {
   const r = equiper({ ...PAQUET, '.env': 'X=1' });
   const groupe = json(r, CLAUDE).hooks.PreToolUse[0];
   assert.equal(groupe.matcher, '^(Bash|PowerShell|Read|Write|Edit|NotebookEdit|Grep|Glob|mcp__.*)$');
@@ -137,7 +140,7 @@ test('après appliquer : la copie installée décide pour chaque IA', () => {
   assert.equal(decision(r, 'copilot', 'bash', { command: 'cat .env' }), 'deny');
   assert.equal(decision(r, 'codex', 'Bash', { command: 'git push' }), 'deny');
   assert.equal(decision(r, 'claude', 'Bash', { command: 'git status' }), null);
-  assert.deepEqual(verifier(r).erreurs, []);
+  assert.deepEqual((await verifier(r)).erreurs, []);
 });
 
 test('les fichiers du contrôle sont copiés à l’octet près', () => {
@@ -546,4 +549,119 @@ test('pas d’écriture à travers un lien symbolique cassé', { skip: process.p
   fs.mkdirSync(path.join(r, '.claude')); fs.symlinkSync(dehors, path.join(r, CLAUDE));
   assert.throws(() => poser(r), /sort du projet/);
   assert.ok(!fs.existsSync(dehors));
+});
+
+// --- Preuve dans verifier ---
+
+const NOMS = { claude: 'Claude Code', copilot: 'GitHub Copilot', codex: 'Codex' };
+const avecPath = async (valeur, f) => { const avant = process.env.PATH; process.env.PATH = valeur; try { return await f(); } finally { process.env.PATH = avant; } };
+
+test('verifier prouve chaque famille avec la copie installée, et nomme les IA qui diffèrent', async () => {
+  const r = equiper();
+  const v = await verifier(r);
+  assert.deepEqual(v.erreurs, []);
+  const preuves = v.preuves.join('\n');
+  assert.match(preuves, /^secrets : bloqué$/m);
+  assert.match(preuves, /^push : accord demandé \(Claude Code, GitHub Copilot\), bloqué \(Codex\)$/m);
+  assert.match(preuves, /^mcp : accord demandé \(Claude Code, GitHub Copilot\), bloqué \(Codex\)$/m);
+  assert.equal(v.preuves.length, TOUJOURS.length);
+});
+
+test('verifier suit les niveaux par IA et ne prouve pas une famille autorisée ou retirée', async () => {
+  const r = equiper();
+  regler(r, (c) => { c.gardeFous.familles.push = 'autoriser'; delete c.gardeFous.familles.mcp; c.gardeFous.parOutil = { copilot: { suppression: 'autoriser' } }; });
+  poser(r);
+  const v = await verifier(r);
+  assert.deepEqual(v.erreurs, []);
+  const preuves = v.preuves.join('\n');
+  assert.doesNotMatch(preuves, /^(push|mcp) :/m);
+  assert.match(preuves, /^suppression : accord demandé \(Claude Code\), autorisé \(GitHub Copilot\), bloqué \(Codex\)$/m);
+  assert.equal(v.alertes.filter((a) => /Non protégé, par choix/.test(a)).length, 1);
+  assert.match(v.alertes.join('\n'), /Non protégé, par choix : .*push.*mcp|Non protégé, par choix : .*mcp.*push/);
+});
+
+test('verifier signale un hook retiré à la main', async () => {
+  const r = equiper();
+  const c = json(r, CLAUDE); delete c.hooks; fs.writeFileSync(path.join(r, CLAUDE), JSON.stringify(c));
+  const v = await verifier(r);
+  assert.match(v.erreurs.join('\n'), /hook absent : Claude Code/);
+  assert.doesNotMatch(v.erreurs.join('\n'), /hook absent : (GitHub Copilot|Codex)/);
+});
+
+test('verifier signale le contrôle modifié à la main', async () => {
+  const r = equiper();
+  fs.appendFileSync(path.join(r, GARDE), '\n// modifié\n');
+  assert.match((await verifier(r)).erreurs.join('\n'), /\.agentkit\/garde\/garde\.mjs a été modifié à la main/);
+});
+
+test('verifier nomme la famille et l’IA quand la politique installée est affaiblie à la main', async () => {
+  const r = equiper();
+  const p = json(r, POLITIQUE); p.familles.secrets = 'autoriser'; fs.writeFileSync(path.join(r, POLITIQUE), JSON.stringify(p));
+  const v = await verifier(r);
+  assert.match(v.erreurs.join('\n'), /politique\.json a été modifié à la main/);
+  for (const ia of TOUS) assert.match(v.erreurs.join('\n'), new RegExp(`secrets.*${NOMS[ia]}.*autorisé.*bloqué`));
+  assert.doesNotMatch(v.preuves.join('\n'), /^secrets :/m);
+});
+
+test('verifier dit en une erreur que les garde-fous proposés ne sont pas installés', async () => {
+  const r = projet(); init(r, TOUS);
+  const v = await verifier(r);
+  const ici = v.erreurs.filter((e) => /pas installés/.test(e));
+  assert.equal(ici.length, 1);
+  assert.match(ici[0], /brouillon/);
+  assert.doesNotMatch(v.erreurs.join('\n'), /hook absent|n'est pas à jour.*(garde|politique|settings|hooks)/);
+  assert.deepEqual(v.preuves, []);
+});
+
+test('verifier signale les hooks coupés et les avertissements', async () => {
+  const r = equiper();
+  fs.writeFileSync(path.join(r, '.claude/settings.local.json'), '{"disableAllHooks":true}');
+  assert.match((await verifier(r)).alertes.join('\n'), /\.claude\/settings\.local\.json contient disableAllHooks/);
+  const c = json(r, CLAUDE); c.disableAllHooks = true; fs.writeFileSync(path.join(r, CLAUDE), JSON.stringify(c));
+  poser(r);
+  const alertes = (await verifier(r)).alertes.filter((a) => /disableAllHooks/.test(a));
+  assert.equal(alertes.length, 2);
+});
+
+test('verifier montre les avertissements de planifier comme des alertes', async () => {
+  assert.match((await verifier(equiper(PAQUET, ['codex'], false))).alertes.join('\n'), /Codex : ce projet n’est pas un dépôt Git/);
+});
+
+test('verifier rend une erreur, sans planter, quand node est introuvable pour les hooks', { skip: process.platform === 'win32' }, async () => {
+  const r = equiper();
+  const v = await avecPath('', () => verifier(r));
+  for (const ia of TOUS) assert.match(v.erreurs.join('\n'), new RegExp(`hook installé de ${NOMS[ia]}`));
+});
+
+test('verifier est rapide', async () => {
+  const r = equiper();
+  const debut = Date.now();
+  await verifier(r);
+  assert.ok(Date.now() - debut < 5000, `${Date.now() - debut} ms`);
+});
+
+test('entreeHook : l’inverse de lireAction, pour chaque IA et chaque exemple', () => {
+  for (const ia of TOUS) for (const f of FAMILLES) {
+    const entree = entreeHook(ia, f.exemple, '/projet');
+    const lues = lireAction(ia, entree);
+    assert.deepEqual(lues, [{ ...f.exemple, ...(f.exemple.chemin !== undefined && { litteral: true }), cwd: '/projet' }], `${ia} ${f.id}`);
+  }
+  assert.throws(() => entreeHook('claude', { type: 'supprimer', chemin: 'a' }, '/p'), /simuler/);
+});
+
+test('verifier en ligne de commande : erreurs, alertes, preuves, puis la consigne finale', () => {
+  const r = equiper();
+  const ok = kit(r, 'verifier');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const i = (re) => ok.stdout.search(re);
+  assert.ok(i(/ALERTE/) < i(/secrets : bloqué/) || i(/ALERTE/) === -1);
+  assert.ok(i(/secrets : bloqué/) < i(/Tout est à jour\./));
+  assert.ok(i(/Tout est à jour\./) < i(/Contrôle vérifié\. Reste à confirmer que ton IA l'a chargé :/));
+  assert.match(ok.stdout, /Claude Code : .*dossier/);
+  assert.match(ok.stdout, /Codex : .*\/hooks/);
+  fs.appendFileSync(path.join(r, GARDE), '\n// modifié\n');
+  const ko = kit(r, 'verifier');
+  assert.equal(ko.status, 1);
+  assert.match(ko.stdout, /ERREUR .*a été modifié à la main/);
+  assert.doesNotMatch(ko.stdout, /Contrôle vérifié|Tout est à jour/);
 });
