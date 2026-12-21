@@ -1,6 +1,13 @@
 // Découpe une ligne de commande en programmes réellement appelés, sans rien exécuter.
 // Deux temps : le Lecteur transforme le texte en nœuds, puis Interprete retire les préfixes, relie les tubes et ouvre `bash -c`, `eval`…
 // Dans le doute (guillemet ouvert, programme inconnu, script illisible), `douteux` vaut true et ce qui a été compris est rendu quand même.
+//
+// Chaque appel dit où va sa sortie dans `vers`, une liste non vide de destinations { genre, lecteurs?, variable? } :
+//   terminal ; fichier ; inconnue (texte mal fermé, shell qui exécute ce qu'il reçoit, >(…), sortie que personne ne lit) ;
+//   tube : `lecteurs` = [{ appel, xargs }], les appels qui peuvent lire ce tube ; xargs : lancé par xargs, qui en fait ses arguments ;
+//   substitution : $(…), `…` ou <(…) dans les mots ou l'entrée des `lecteurs` ; variable : affectée à `variable` ; boucle : parcourue par « for variable ».
+// Une boucle « while read » est un tube, ou une substitution, dont un lecteur est `read`.
+// `vers` relie les appels entre eux : il n'est pas énumérable, pour qu'un appel reste comparable et convertible en JSON.
 
 const IMBRICATION_MAX = 40; // $(…), `…`, ${…}
 const RELECTURE_MAX = 8; // bash -c, eval, find -exec…
@@ -70,7 +77,11 @@ function finitParBarre(ligne) { let n = 0; while (ligne.at(-1 - n) === '\\') n +
 class Lecteur {
   constructor(texte, etat, profondeur) { this.t = texte; this.i = 0; this.etat = etat; this.profondeur = profondeur; this.heredocs = []; }
 
-  douter() { this.etat.douteux = true; }
+  // Le découpage lui-même n'est plus sûr : aucune destination ne l'est non plus.
+  douter() { this.etat.douteux = true; this.etat.ouvert = true; }
+
+  // Le découpage est sûr, mais pas la valeur d'un mot ou l'effet d'un programme.
+  hesiter() { this.etat.douteux = true; }
 
   // Texte brut entre le délimiteur courant et le suivant ; `echappable` : une barre protège le caractère qui la suit.
   lireJusqua(delimiteur, echappable) {
@@ -100,7 +111,7 @@ class Lecteur {
       else {
         if (c === '{') accolade = 1;
         else if (accolade && (c === ',' || (c === '.' && suivant === '.'))) accolade = 2;
-        else if (c === '}' && accolade === 2) { mot.liste = true; this.douter(); }
+        else if (c === '}' && accolade === 2) { mot.liste = true; this.hesiter(); }
         if ('*?['.includes(c)) mot.motif = true;
         ajouter(mot, c, true); this.i += 1;
       }
@@ -116,7 +127,7 @@ class Lecteur {
     // Une barre au milieu d'un mot peut être un chemin Windows : « C:\ » est gardé, le reste est ambigu.
     if (mot.texte && /[\w.;|&]/.test(suivant)) {
       if (/^[A-Za-z]:/.test(mot.texte) && /[\w.]/.test(suivant)) { ajouter(mot, `\\${suivant}`); return; }
-      this.douter();
+      this.hesiter();
     }
     ajouter(mot, suivant);
   }
@@ -185,7 +196,7 @@ class Lecteur {
   nomEn(i) { const r = /[A-Za-z_]\w*/y; r.lastIndex = i; return r.exec(this.t)?.[0] ?? ''; }
 
   // Une variable affectée dans la même commande peut cacher un chemin : f=.env; cat $f
-  utiliser(nom) { if (this.etat.affectees.has(nom)) this.douter(); }
+  utiliser(nom) { if (this.etat.affectees.has(nom)) this.hesiter(); }
 
   lireParametre(mot, entreGuillemets) {
     const { t } = this; const debut = this.i; const interne = nouveauMot();
@@ -238,7 +249,7 @@ class Lecteur {
       if (c === ')') { this.i += 1; return; }
       if (c === '\n') this.finirLigne();
       else if (c === '#') this.sauterCommentaire();
-      else { const avant = this.i; mot.sous.push(...this.lireMot().sous); if (this.i === avant) break; }
+      else { const avant = this.i; const element = this.lireMot(); mot.sous.push(...element.sous); this.etat.autres.push(element.texte); if (this.i === avant) break; }
     }
     this.douter();
   }
@@ -304,11 +315,14 @@ class Lecteur {
 
   lireRedirection(noeud) {
     const signe = this.lireOperateur(/&>>?|<<<|<<|<>|<&|<|>>|>\||>&|>/y);
+    const sortie = signe.includes('>') && signe !== '<>' && /^1?$/.test(noeud.descripteur); noeud.descripteur = '';
     if (signe === '<<') { this.lireHeredoc(noeud); return; }
     this.sauterBlancs();
     const mot = this.lireMot();
     noeud.motsLies.push(mot);
     if (signe === '<<<') { noeud.flux = { mot, suffixe: '\n' }; return; }
+    if (sortie && /^(\d+|\/dev\/(std\w+|tty|fd\/\d+))$/.test(mot.texte)) noeud.sorties.push(TERMINAL);
+    else if (sortie) noeud.sorties.push(mot.texte.startsWith('>(') ? INCONNUE : FICHIER);
     if (signe.endsWith('&') && /^(\d*-|\d+)$/.test(mot.texte)) return;
     if (!mot.texte && !mot.cite) { this.douter(); return; }
     noeud.redirections.push(mot.texte);
@@ -319,30 +333,30 @@ class Lecteur {
   lireListe(fin) {
     const { t } = this; const noeuds = []; const pile = [];
     let parentheses = 0; let tube = null; let ferme = null; let noeud; let enTete;
-    const nouveau = () => { noeud = { mots: [], redirections: [], flux: null, motsLies: [] }; enTete = ''; };
+    const nouveau = () => { noeud = { mots: [], redirections: [], flux: null, motsLies: [], sorties: [], descripteur: '' }; enTete = ''; };
     nouveau();
     const finir = (separateur) => {
       const vide = !noeud.mots.length && !noeud.motsLies.length && !noeud.redirections.length;
       let dernier = ferme;
       if (ferme && !noeud.mots.length) {
-        ferme.redirections.push(...noeud.redirections); ferme.motsLies.push(...noeud.motsLies);
+        ferme.redirections.push(...noeud.redirections); ferme.motsLies.push(...noeud.motsLies); ferme.sorties.push(...noeud.sorties);
         ferme.flux = noeud.flux ?? ferme.flux;
       } else if (!vide) {
-        if (enTete === 'for' || enTete === 'select') this.etat.affectees.add(noeud.mots[0]?.texte);
+        if (enTete === 'for' || enTete === 'select') { noeud.boucle = noeud.mots[0]?.texte; this.etat.affectees.add(noeud.boucle); }
         for (const m of noeud.mots) {
           const a = AFFECTATION.exec(m.texte);
           if (a) this.etat.affectees.add(a[1]); else if (!DECLARATIONS.has(noeud.mots[0].texte)) break;
         }
-        if (ferme) this.douter(); // mot collé à une fermeture : « (Get-Item x).Delete() »
+        if (ferme) this.hesiter(); // mot collé à une fermeture : « (Get-Item x).Delete() »
         if (enTete) { noeud.motsLies.push(...noeud.mots); noeud.mots = []; }
         noeud.source = tube; noeuds.push(noeud); dernier = noeud;
       }
-      if (separateur === '|') tube = dernier ?? {};
+      if (separateur === '|') { tube = dernier ?? {}; tube.canal = { genre: 'tube', lecteurs: [] }; }
       else if (!(separateur === '\n' && vide && !ferme)) tube = null;
       ferme = null; nouveau();
     };
     const ouvrir = (type) => {
-      const groupe = { type, source: tube, redirections: [], motsLies: [], flux: null, debut: 0, fin: 0 };
+      const groupe = { type, source: tube, redirections: [], motsLies: [], sorties: [], flux: null, debut: 0, fin: 0 };
       if (type === '(') parentheses += 1;
       pile.push(groupe); noeuds.push({ ouvre: groupe }); tube = null; ferme = null; nouveau();
     };
@@ -382,12 +396,12 @@ class Lecteur {
       } else {
         const debut = this.i; const mot = this.lireMot();
         if (this.i === debut) { this.douter(); this.i += 1; continue; }
-        if (/[<>]/.test(t[this.i] ?? '') && t[this.i + 1] !== '(' && !mot.cite && /^(\d+|\{\w+\})$/.test(mot.texte)) continue; // 2>, {fd}>
+        if (/[<>]/.test(t[this.i] ?? '') && t[this.i + 1] !== '(' && !mot.cite && /^(\d+|\{\w+\})$/.test(mot.texte)) { noeud.descripteur = mot.texte; continue; } // 2>, {fd}>
         const cle = mot.cite ? '' : mot.texte;
         if (cle === '}' && pile.at(-1)?.type === '{') { fermer(); continue; }
         if (cle === '}' && fin === '}' && !pile.length) return terminer();
         if (enTete === 'fonction') { nouveau(); continue; }
-        if (cle === '{' && !auDebut()) { this.douter(); finir(';'); ouvrir('{'); continue; } // bloc PowerShell, ou coproc NOM { …
+        if (cle === '{' && !auDebut()) { this.hesiter(); finir(';'); ouvrir('{'); continue; } // bloc PowerShell, ou coproc NOM { …
         if (noeud.mots.length === 1 && ((cle === 'do' && enTete === 'for') || (cle === 'in' && enTete === 'case'))) { finir(';'); if (cle === 'in') this.lireMotifCase(noeud); continue; }
         if (auDebut() && !enTete) {
           if (OUVRANTS.has(cle)) { ouvrir(cle); if (['for', 'select', 'case'].includes(cle)) enTete = cle; continue; }
@@ -419,7 +433,7 @@ class Lecteur {
         const debut = this.i; const mot = this.lireMot();
         if (premier && estNu(mot, 'esac')) { this.i = debut; return; }
         if (this.i === debut) { this.douter(); return; }
-        if (mot.sous.length) noeud.motsLies.push(mot);
+        if (mot.sous.length) noeud.motsLies.push(mot); else this.etat.autres.push(mot.texte);
         premier = false;
       }
     }
@@ -450,12 +464,13 @@ class Lecteur {
 // Texte reçu ou écrit par un programme. sur : contenu complet et exact ; previsible : assez connu pour être jugé sans être
 // rejoué (groupe d'une seule commande) ; tube : reçu par un tube.
 const INCONNU = { texte: '', script: '', sur: false };
+const TERMINAL = { genre: 'terminal' }; const FICHIER = { genre: 'fichier' }; const INCONNUE = { genre: 'inconnue' };
 const borner = (e) => (e.texte.length + e.script.length > TEXTE_MAX ? { texte: e.texte.slice(0, TEXTE_MAX), script: e.script.slice(0, TEXTE_MAX), sur: false } : e);
 const joindre = (mots) => ({ texte: mots.map((m) => m.texte).join(' '), script: mots.map((m) => m.script).join(' '), sur: !mots.some((m) => m.variable) });
 const nomDe = (mot) => (mot.sous.length ? mot.texte : (mot.texte.split(/[\\/]/).at(-1).replace(/\.exe$/i, '') || mot.texte));
 
 class Interprete {
-  constructor(etat) { this.etat = etat; }
+  constructor(etat) { this.etat = etat; this.vers = [TERMINAL]; } // vers : où va la sortie des commandes en cours
 
   douter() { this.etat.douteux = true; }
 
@@ -467,45 +482,70 @@ class Interprete {
     if (this.etat.incomplet) throw new Error('commande trop coûteuse à analyser');
   }
 
-  enregistrer(appel) { this.depenser(COUT_APPEL + appel.mots.length); this.etat.appels.push(appel); }
+  enregistrer(appel) {
+    this.depenser(COUT_APPEL + appel.mots.length);
+    this.etat.appels.push(Object.defineProperty(appel, 'vers', { value: this.vers, writable: true }));
+  }
 
   relire(script, entree, niveau) {
-    if (niveau >= RELECTURE_MAX) { this.douter(); return; }
+    if (niveau >= RELECTURE_MAX) { this.douter(); this.etat.ouvert = true; return; }
     if (niveau) this.depenser(script.length);
     this.parcourir(new Lecteur(script, this.etat, 0).lireListe(null), entree, niveau + 1);
   }
 
   // Exécution d'un texte construit par un autre programme : son contenu exact n'est pas garanti.
-  relireDouteux(mots, entree, niveau) { this.douter(); this.relire(joindre(mots).script, entree, niveau); }
+  relireDouteux(mots, entree, niveau) { this.douter(); if (mots.some((m) => m.variable)) this.etat.autres.push(`eval ${joindre(mots).texte}`); this.relire(joindre(mots).script, entree, niveau); }
 
   parcourir(noeuds, entree, niveau) {
-    const { appels } = this.etat; const ouverts = [];
+    const { appels } = this.etat; const ouverts = []; const dehors = this.vers;
+    const versDe = (n) => [...n.sorties, ...(n.canal ? [n.canal] : n.sorties.some((s) => s !== TERMINAL) ? [] : ouverts.at(-1)?.vers ?? dehors)];
     const entreeDe = (n) => {
       if (n.flux?.fichier) return INCONNU;
       if (n.flux) return borner({ texte: n.flux.mot.texte + n.flux.suffixe, script: n.flux.mot.script + n.flux.suffixe, sur: !n.flux.mot.variable });
-      if (n.source) return { ...(n.source.debut === undefined ? n.source.sortie ?? INCONNU : this.sortieGroupe(n.source)), tube: true };
+      if (n.source) return { ...(n.source.debut === undefined ? n.source.sortie ?? INCONNU : this.sortieGroupe(n.source)), tube: true, canal: n.source.canal };
       return ouverts.length ? ouverts.at(-1).entree : entree;
     };
-    const annexes = (n, debut) => {
+    // affectes : nombre de mots de tête qui sont des affectations.
+    const annexes = (n, debut, affectes = 0) => {
       let premier = debut;
       while (appels[premier]?.deplacement) premier += 1; // la redirection revient au programme, pas au `cd` de son préfixe
       if (n.redirections.length) {
         if (appels.length > premier) appels[premier].redirections.push(...n.redirections);
         else this.enregistrer({ mots: [':'], entree: '', entreeInconnue: false, redirections: [...n.redirections], sortie: INCONNU }); // « > f » vide f sans programme
       }
-      for (const m of [...(n.mots ?? []), ...n.motsLies]) for (const s of m.sous) this.parcourir(s, null, niveau);
+      const { vers } = this; const mots = n.mots ?? []; const declare = DECLARATIONS.has(mots[affectes]?.texte);
+      let commune = null; // une même destination pour toutes les substitutions de la commande
+      [...mots, ...n.motsLies].forEach((m, k) => {
+        if (k >= mots.length) this.etat.autres.push(m.texte);
+        if (!m.sous.length) return;
+        const variable = k < mots.length && (k < affectes || declare) && AFFECTATION.exec(m.texte)?.[1];
+        if (variable) this.vers = [{ genre: 'variable', variable }];
+        else if (n.boucle) this.vers = [{ genre: 'boucle', variable: n.boucle }];
+        else if (!m.texte.startsWith('>(')) {
+          if (!commune) { this.depenser(appels.length - debut); commune = [{ genre: 'substitution', lecteurs: appels.slice(debut).filter((a) => !a.deplacement).map((appel) => ({ appel, xargs: false })) }]; }
+          this.vers = commune;
+        }
+        for (const s of m.sous) this.parcourir(s, null, niveau);
+        this.vers = vers;
+      });
     };
     for (const n of noeuds) {
-      if (n.ouvre) { n.ouvre.entree = entreeDe(n.ouvre); n.ouvre.debut = appels.length; ouverts.push(n.ouvre); }
-      else if (n.ferme) { ouverts.pop(); n.ferme.fin = appels.length; annexes(n.ferme, n.ferme.debut); }
+      if (n.ouvre) { n.ouvre.entree = entreeDe(n.ouvre); n.ouvre.vers = versDe(n.ouvre); n.ouvre.debut = appels.length; ouverts.push(n.ouvre); }
+      else if (n.ferme) { ouverts.pop(); n.ferme.fin = appels.length; this.vers = n.ferme.vers; annexes(n.ferme, n.ferme.debut); }
       else {
-        const premier = appels.length;
-        const mots = [...n.mots];
-        while (mots.length && AFFECTATION.exec(mots[0].texte)?.[0].length <= mots[0].nu) mots.shift();
+        const premier = appels.length; let k = 0;
+        while (k < n.mots.length && AFFECTATION.exec(n.mots[k].texte)?.[0].length <= n.mots[k].nu) k += 1;
+        const mots = n.mots.slice(k);
+        for (const { texte, variable } of n.mots.slice(0, k)) {
+          if (variable || mots.length) this.etat.autres.push(texte);
+          else { const [debut, nom] = AFFECTATION.exec(texte); this.etat.valeurs.push({ nom, texte: texte.slice(debut.length) }); }
+        }
+        this.vers = versDe(n);
         n.sortie = mots.length ? this.executer(mots, entreeDe(n), niveau) : INCONNU;
-        annexes(n, premier);
+        annexes(n, premier, k);
       }
     }
+    this.vers = dehors;
   }
 
   // Textes connus des commandes d'un groupe, jamais sûrs : l'ordre, les conditions et les boucles ne sont pas rejoués.
@@ -518,6 +558,7 @@ class Interprete {
 
   emettre(mots, entree, sortie = INCONNU) {
     this.enregistrer({ mots: [nomDe(mots[0]), ...mots.slice(1).map((m) => m.texte)], entree: entree?.texte ?? '', entreeInconnue: Boolean(entree?.tube && !entree.sur && !entree.previsible), redirections: [], sortie });
+    entree?.canal?.lecteurs.push({ appel: this.etat.appels.at(-1), xargs: Boolean(entree.xargs) });
     return sortie;
   }
 
@@ -576,12 +617,14 @@ class Interprete {
     return elements.map((x) => reste.map((m) => ({ ...m, texte: remplacer(m.texte, x), script: remplacer(m.script, x) })));
   }
 
-  executer(motsRecus, entree, niveau) {
-    let mots = motsRecus; let i = 0; let nom;
+  executer(motsRecus, entreeRecue, niveau) {
+    let entree = entreeRecue; let mots = motsRecus; let i = 0; let nom;
     for (;;) {
       nom = nomDe(mots[i]).toLowerCase();
       if (!Object.hasOwn(PREFIXES, nom)) break;
       const suite = this.apresPrefixe(mots, i, nom);
+      if (suite?.i > i + 1) this.etat.autres.push(joindre(mots.slice(i + 1, suite.i)).texte);
+      if (nom === 'xargs' && entree) entree = { ...entree, xargs: true };
       const scinde = suite?.lues.get('S') ?? suite?.lues.get('split-string');
       if (nom === 'env' && scinde) { this.relireDouteux([scinde, ...mots.slice(suite.i)], entree, niveau); return INCONNU; }
       const lancees = nom === 'xargs' && suite ? this.commandesXargs(mots, suite.i, suite.lues, entree) : null;
@@ -648,6 +691,7 @@ class Interprete {
     if (i > args.length) this.douter(); // valeur d'option absente
     const cible = args[i]; const extra = args.slice(i + 1);
     if (script) {
+      if (extra.length) this.etat.autres.push(joindre(extra).texte);
       if (!cible || niveau >= RELECTURE_MAX) { this.douter(); return this.emettre(mots, entree); }
       if (cible.variable || (extra.length && cible.script.includes('$'))) this.douter();
       return this.capturer(() => this.relire(cible.script, entree, niveau));
@@ -657,6 +701,7 @@ class Interprete {
       return this.emettre(mots, entree);
     }
     if (!entree?.sur) { this.douter(); this.emettre(mots, entree); }
+    if (entree?.sur && entree.canal) entree.canal.genre = 'inconnue';
     if (entree?.script) return this.capturer(() => this.relire(entree.script, null, niveau));
     return INCONNU;
   }
@@ -714,14 +759,22 @@ class Interprete {
 /**
  * @param {string} texte commande telle que reçue
  * @returns {{ appels: { mots: string[], entree: string, entreeInconnue: boolean, redirections: string[] }[], douteux: boolean, incomplet: boolean }}
- * incomplet : budget de travail dépassé, des appels manquent
+ * incomplet : budget de travail dépassé, des appels manquent.
+ * Non énumérables : `vers` sur chaque appel (voir en tête de fichier), et `horsAppels` sur le résultat, ce qui n'est dans les mots d'aucun appel :
+ * { ouvert: découpage incertain, autres: textes (heredocs, listes de for, options de préfixe…), valeurs: affectations simples [{ nom, texte }] }
  */
 export function decouper(texte) {
-  const etat = { appels: [], douteux: false, incomplet: false, affectees: new Set(), arithmetiques: 0, travail: 0 };
+  const etat = { appels: [], douteux: false, incomplet: false, ouvert: false, autres: [], valeurs: [], affectees: new Set(), arithmetiques: 0, travail: 0 };
   try {
     new Interprete(etat).relire(String(texte ?? ''), null, 0);
   } catch {
-    etat.douteux = true; // un garde-fou ne doit jamais tomber en panne sur une commande
+    etat.douteux = true; etat.ouvert = true; // un garde-fou ne doit jamais tomber en panne sur une commande
   }
-  return { appels: etat.appels.map(({ sortie, deplacement, ...appel }) => appel), douteux: etat.douteux, incomplet: etat.incomplet };
+  for (const a of etat.appels) {
+    delete a.sortie; delete a.deplacement;
+    if (etat.ouvert) a.vers = [INCONNUE];
+    for (const v of a.vers) if (v.lecteurs?.length === 0) v.genre = 'inconnue';
+  }
+  const { appels, douteux, incomplet, ouvert, autres, valeurs } = etat;
+  return Object.defineProperty({ appels, douteux, incomplet }, 'horsAppels', { value: { ouvert, autres, valeurs } });
 }

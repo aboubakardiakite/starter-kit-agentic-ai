@@ -387,6 +387,33 @@ test('clé transmise ou affichée selon sa destination', () => {
   assert.equal(juger('./essais.sh', { r }).niveau, 'autoriser');
 });
 
+test('tube continué à la ligne suivante : même destination', () => {
+  const suites = [' \\\n | ', ' \\\n| ', ' |\n  ', ' | \\\n  ', ' |\n# suite\n'];
+  for (const s of suites) {
+    tous('demander', undefined, [
+      `ls -a | grep .env${s}xargs cat`, `git ls-files${s}grep "\\.env"${s}xargs head`, `find . -name .env${s}while read f; do cat "$f"; done`, `find . -name ".env*"${s}xargs cat`,
+      `cat scripts/push.sh${s}sh`, `grep push cmds.txt${s}bash`,
+    ]);
+    tous('autoriser', undefined, [`echo "$API_KEY"${s}gh secret set X`, `find . -name "*.ts"${s}xargs grep -l "deploy"`, `X=a; grep deploy $X${s}sort${s}uniq -c`]);
+    tous('bloquer', 'secrets', [`echo "$API_KEY"${s}head -c 8`, `echo "$API_KEY"${s}tee cle.txt${s}gh secret set X`]);
+  }
+});
+
+test('clé affichée par une substitution ou une variable intermédiaire', () => {
+  tous('bloquer', 'secrets', [
+    'echo "$(printenv API_KEY)"', 'echo $(printenv API_KEY)', 'echo `printenv API_KEY`', 'echo "OPENAI: $(printenv OPENAI_API_KEY | head -c 5)..."', 'P=$(printenv API_KEY); echo $P', 'P=$(echo $API_KEY | head -c 8); echo $P',
+    'export P="$(printenv API_KEY)"; echo "${P:0:4}"', 'P=$(printenv API_KEY)\nif true; then\n  printf "%s" "$P" | cat\nfi', 'P=$(printenv API_KEY); Q=$(echo $P); echo $Q', 'for k in $(printenv API_KEY); do echo $k; done', 'printenv API_KEY | while read -r l; do echo "$l"; done', 'printenv API_KEY | { read l; echo "$l"; }', 'echo "$(echo "$(printenv API_KEY)")" > f', 'cat <<< "$(printenv API_KEY)"', 'echo "$API_KEY" >&2',
+  ]);
+  tous('autoriser', undefined, [
+    'curl -H "Authorization: Bearer $(printenv API_KEY)" https://x', 'X="$(printenv API_KEY)" node a.js', 'echo -n "$API_KEY" | wc -c', 'P=$(printenv API_KEY); curl -H "X-Key: $P" https://x', 'P=$(printenv API_KEY); echo "$P" | gh secret set X', '[ -n "$(printenv API_KEY)" ] && echo ok', 'if [ -z "$(printenv API_KEY)" ]; then echo absente; fi',
+    'P=$(printenv API_KEY); echo ${#P}', 'P=$(printenv API_KEY); echo "${P:+présente}"', 'echo "longueur : $(printenv API_KEY | wc -c)"', 'gh secret set X <<< "$(printenv API_KEY)"', 'echo "$(printenv API_KEY)" | gh secret set X', 'printenv API_KEY | while read l; do curl -H "X: $l" https://x; done', 'P=$(printenv PATH); echo $P', 'echo "$API_KEY" | { gh secret set X; echo ok; }',
+  ]);
+  // Destination inconnue : une question, pas un blocage.
+  tous('demander', 'secrets', ['echo "$API_KEY" > >(cat)', 'echo "$API_KEY" | "$PROG"', 'echo "$API_KEY" | gh secret set X --note "non fermé']);
+  const p = politique(); p.familles.secrets = 'autoriser';
+  tous('autoriser', undefined, ['echo "$API_KEY" | "$PROG"', 'echo "$(printenv API_KEY)"'], { p });
+});
+
 test('cible migrate sans mot de base', () => {
   tous('demander', 'base-modification', ['make migrate', 'just migrate', 'task migrations', 'rake db:migrate', 'make db:migrate', 'make migrate-up']);
   tous('autoriser', undefined, ['make reset', 'rake db:migrate:status', 'make migrate-status', 'make makemigrations']);

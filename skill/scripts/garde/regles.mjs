@@ -5,10 +5,11 @@ import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
 import { developper, dossierRegenerable, entreeReelle, estIgnoreParGit, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
 import { INTERPRETES, classer, classerCibles, lireGit, parmi } from './programmes.mjs';
-import { cleAffichee, commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind } from './contenus.mjs';
+import { commandeRsync, creeDepuisModele, deplaceSesSources, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
 import { citer, deballer, lireScript, resoudreDossiers } from './lanceurs.mjs';
 import { jugerFichiersLances, jugerScript } from './scripts.mjs';
-import { montreCle, ouvreListeSecrete, textesDouteux } from './doutes.mjs';
+import { ouvreListeSecrete, textesDouteux } from './doutes.mjs';
+import { creerSuivi } from './flux.mjs';
 import { lisible, nomAffiche } from './affichage.mjs';
 
 const commande = (texte) => ({ type: 'commande', texte });
@@ -189,11 +190,11 @@ class Juge {
   jugerTexte(texteRecu, ctx) {
     if (ctx.lanceurs > LANCEURS_MAX) { this.incertain('Commande qui en lance trop d’autres'); return ctx; }
     const texte = ctx.distant ? texteRecu : resoudreDossiers(texteRecu, ctx.principal);
-    const { appels, douteux, incomplet } = decouper(texte);
+    const resultat = decouper(texte); const { appels, douteux, incomplet } = resultat; const suivre = creerSuivi(appels);
     if (incomplet) this.incertain('Commande trop longue à analyser');
-    if (douteux) this.douter(textesDouteux(texte, appels, ctx.parametres));
-    if (ouvreListeSecrete(texte, appels)) this.douter({ general: '', secrets: '.env' });
-    const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, programmes: null, texte, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
+    if (douteux) this.douter(textesDouteux(texte, resultat, suivre, ctx.parametres));
+    if (ouvreListeSecrete(appels, suivre)) this.douter({ general: '', secrets: '.env' });
+    const interne = { ...ctx, dossiers: new Set(ctx.dossiers), find: null, programmes: null, texte, suivre, lit: /(?<!<)<(?![<(&])/.test(texte), ecrit: texte.includes('>') };
     for (const appel of appels) {
       if (this.verdict.niveau === 'bloquer') return interne; // rien de plus strict à trouver
       this.appels += 1;
@@ -283,8 +284,9 @@ class Juge {
   }
 
   jugerEnvironnement(appel, nom, args, ctx) {
-    const cle = cleAffichee(nom, args);
-    if (cle && montreCle(ctx.texte, appel.mots)) this.signaler('secrets', `affichage de la variable ${lisible(cle)}`);
+    const cle = variablesAffichees(nom, args).find(nomDeCle); const suite = cle ? ctx.suivre(appel) : {};
+    if (suite.montre) this.signaler('secrets', `affichage de la variable ${lisible(cle)}`);
+    else if (suite.inconnu && this.niveau('secrets') !== 'autoriser') this.retenir('demander', 'secrets', `La variable ${lisible(cle)} est peut-être affichée. ${RISQUES.secrets}`);
     const affiche = (nom === 'printenv' && !args.some((a) => !a.startsWith('-'))) || (nom === 'env' && !args.some((a) => /^--(version|help)$/.test(a))) || (nom === 'set' && !args.length)
       || (/^(export|declare|typeset)$/.test(nom) && args.every((a) => a.startsWith('-'))) || (AFFICHE_ENV(nom) && args.some((a) => /^env:/i.test(a)));
     if (affiche) this.signaler('secrets', 'affichage des variables d’environnement');

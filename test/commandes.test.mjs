@@ -175,6 +175,44 @@ test('Windows et PowerShell', () => {
   contient('ls | ForEach-Object { git push }', PUSH);
 });
 
+// Destination de la sortie du premier appel nommé `nom` : « terminal », « tube:grep », « tube:xargs>cat », « variable:P »…
+const vers = (t, nom) => decouper(t).appels.find((a) => a.mots[0] === nom).vers.map(({ genre, variable, lecteurs }) => (
+  [genre, variable, lecteurs?.map((l) => (l.xargs ? 'xargs>' : '') + l.appel.mots[0]).join('+')].filter(Boolean).join(':'))).join(' ');
+
+test('destination : terminal, fichier, tube', () => {
+  for (const [t, attendu] of [
+    ['a', 'terminal'], ['a; b', 'terminal'], ['a || b', 'terminal'], ['a && b | c', 'terminal'], ['a & b', 'terminal'], ['# x | y\na', 'terminal'], ['a "| b"', 'terminal'],
+    ['a > f', 'fichier'], ['a >> f', 'fichier'], ['a &> f', 'fichier'], ['a 1> f', 'fichier'], ['a 2> f', 'terminal'], ['a 2>&1', 'terminal'], ['a < f', 'terminal'], ['(a) > f', 'fichier'], ['{ a; b; } > f', 'fichier'], ['a 2>/dev/null | b', 'tube:b'], ['a > f | b', 'fichier tube:b'],
+    ['a | b', 'tube:b'], ['a |& b', 'tube:b'], ['a|b|c', 'tube:b'], ['a \\\n | b', 'tube:b'], ['a |\n b', 'tube:b'], ['a | \\\n b', 'tube:b'], ['a |\n# suite\n b', 'tube:b'], ['a 2>&1 | b', 'tube:b'], ['a | sudo b', 'tube:b'],
+    ['{ a; x; } | b', 'tube:b'], ['(a; x) | b', 'tube:b'], ['((a)) ; (a) | b', 'tube:b'], ['for i in 1; do a; done | b', 'tube:b'], ['if x; then a; fi | b', 'tube:b'], ['a | { b; c; }', 'tube:b+c'], ['a | (b | c)', 'tube:b'], ['a | while read l; do b; done', 'tube:read+b'],
+    ['a | xargs b', 'tube:xargs>b'], ['a | xargs -0 -n 1 b -c', 'tube:xargs>b'], ['a | xargs', 'tube:xargs>xargs'], ["a | xargs sh -c 'b'", 'tube:xargs>b'], ["bash -c 'a' | b", 'tube:b'], ["bash -c 'a | c' | b", 'tube:c'], ["a | bash -c 'b'", 'tube:b'], ['a | bash', 'tube:bash'], ['eval a | b', 'tube:b'],
+  ]) assert.equal(vers(t, 'a'), attendu, t);
+});
+
+test('destination : substitution, variable, boucle, inconnue', () => {
+  for (const [t, attendu] of [
+    ['b $(a)', 'substitution:b'], ['b "x $(a) y" | c', 'substitution:b'], ['b `a`', 'substitution:b'], ['b <(a)', 'substitution:b'], ['b "$(a | c)"', 'tube:c'], ['b <<< "$(a)"', 'substitution:b'], ['b <<F\n$(a)\nF', 'substitution:b'], ['b "${X:-$(a)}"', 'substitution:b'], ['b "$(c "$(a)")"', 'substitution:c'], ['b "$( { a; } )"', 'substitution:b'],
+    ['while read f; do b; done < <(a)', 'substitution:read+b'], ['b "$(a > f)"', 'fichier'], ['b "$(a >&2)"', 'terminal substitution:b'],
+    ['P=$(a)', 'variable:P'], ['P="$(a)"; b', 'variable:P'], ['P=x$(a) b', 'variable:P'], ['export P=$(a)', 'variable:P'], ['local Q=1 P=$(a)', 'variable:P'], ['P=(1 $(a))', 'variable:P'], ['b --x=$(a)', 'substitution:b'],
+    ['for f in $(a); do b; done', 'boucle:f'], ['for f in 1 `a`; do b; done', 'boucle:f'],
+    ['a > >(b)', 'inconnue'], ['case $(a) in x) b;; esac', 'inconnue'],
+    ['a | b "non fermé', 'inconnue'], ['a | (b', 'inconnue'], ['a "$(b"', 'inconnue'],
+  ]) assert.equal(vers(t, 'a'), attendu, t);
+  // Le texte exécuté par un shell n'a pas d'appel qui le lise.
+  assert.equal(vers('echo ls | bash', 'echo'), 'inconnue');
+  assert.deepEqual(decouper('a $f | b').appels.map((a) => Object.keys(a)), [['mots', 'entree', 'entreeInconnue', 'redirections'], ['mots', 'entree', 'entreeInconnue', 'redirections']]);
+  assert.equal(JSON.stringify(decouper('P=$(a $P) | a')).includes('vers'), false);
+});
+
+test('destination : bornée sur une entrée hostile', () => {
+  const n = 20_000;
+  for (const t of ['a |'.repeat(n), 'a $('.repeat(n), 'b '.repeat(3) + '$(a) '.repeat(n), `{ ${'a;'.repeat(n)} } | b`, `a | { ${'b;'.repeat(n)} }`, `${'{ '.repeat(n)}a`, `${'{ '.repeat(3000)}a ${'; } < <(b)'.repeat(3000)}`, `bash -c '${'b;'.repeat(5000)}' ${'$(a) '.repeat(5000)}`, 'P=$(a $P);'.repeat(n)]) {
+    const debut = performance.now(); const { appels } = decouper(t); const ms = performance.now() - debut;
+    assert.ok(ms < 1000, `${ms} ms : ${t.slice(0, 40)}`);
+    assert.ok(appels.every((a) => Array.isArray(a.vers) && a.vers.length), t.slice(0, 40));
+  }
+});
+
 test('ne lève jamais et finit vite sur toute entrée', () => {
   const debut = Date.now();
   const n = 20000;

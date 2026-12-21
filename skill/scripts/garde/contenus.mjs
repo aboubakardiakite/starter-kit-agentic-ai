@@ -144,17 +144,12 @@ export function nomDeCle(nom) {
   return segments.some((s) => SEGMENT_SECRET(s) && (s !== 'pass' || segments.some((x) => x !== 'pass' && !COMPTEUR.test(x))));
 }
 
-// Nom de la variable de clé qu'un programme d'affichage montrerait, ou null. ${#CLE} et ${CLE:+x} ne montrent pas la valeur.
-export function cleAffichee(nom, args) {
-  if (nom === 'printenv') { const noms = args.filter((a) => !a.startsWith('-')); return noms.find(nomDeCle) ?? null; }
-  if (!/^(echo|printf|write-output|write-host)$/.test(nom)) return null;
-  for (const a of args) {
-    for (const [, env, simple, entre, suite] of a.matchAll(/\$(?:env:(\w+)|([A-Za-z_]\w*)|\{!?([A-Za-z_]\w*)([^}]*)\})/gi)) {
-      const variable = env ?? simple ?? entre;
-      if (nomDeCle(variable) && !/^:?\+/.test(suite ?? '')) return variable;
-    }
-  }
-  return null;
+// Variables dont un programme d'affichage montrerait la valeur. ${#X} et ${X:+x} ne la montrent pas.
+export function variablesAffichees(nom, args) {
+  if (nom === 'printenv') return args.filter((a) => !a.startsWith('-'));
+  if (!/^(echo|printf|write-output|write-host)$/.test(nom)) return [];
+  return args.flatMap((a) => [...a.matchAll(/\$(?:env:(\w+)|([A-Za-z_]\w*)|\{!?([A-Za-z_]\w*)([^}]*)\})/gi)])
+    .filter((m) => !/^:?\+/.test(m[4] ?? '')).map((m) => m[1] ?? m[2] ?? m[3]);
 }
 
 // --- Programmes qui ne font que lire ou afficher ---
