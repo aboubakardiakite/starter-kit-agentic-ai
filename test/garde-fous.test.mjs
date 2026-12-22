@@ -341,14 +341,23 @@ const PUSH = 'Bash(git push *)'; const SIENNE = 'Bash(ls)';
 const ajouterRegle = (r, regle) => { const s = json(r, CLAUDE); s.permissions ??= {}; (s.permissions.ask ??= []).push(regle); fs.writeFileSync(path.join(r, CLAUDE), JSON.stringify(s)); };
 const regles = (r) => { const { deny = [], ask = [] } = json(r, CLAUDE).permissions ?? {}; return { deny, ask }; };
 const temporaires = (r) => fs.readdirSync(r, { recursive: true }).map(String).filter((f) => f.endsWith('.tmp') && !f.startsWith('.git'));
+// Le chemin écrit finit par ce fichier, écrit avec des « / ». Sous Windows, le kit écrit avec des « \ ».
+const finitPar = (chemin, fin) => String(chemin).replaceAll('\\', '/').endsWith(fin);
 // Fait échouer le remplacement d'un fichier, à partir de son n-ième.
 function bloquerEcriture(t, fin, depuis = 1, jusque = Infinity) {
   let n = 0; const vrai = fs.renameSync;
   return t.mock.method(fs, 'renameSync', (de, vers) => {
-    if (String(vers).endsWith(fin)) { n += 1; if (n >= depuis && n <= jusque) throw Object.assign(new Error('ENOSPC: plein'), { code: 'ENOSPC' }); }
+    if (finitPar(vers, fin)) { n += 1; if (n >= depuis && n <= jusque) throw Object.assign(new Error('ENOSPC: plein'), { code: 'ENOSPC' }); }
     return vrai(de, vers);
   });
 }
+
+test('panne simulée : un chemin Windows est reconnu comme un chemin avec des « / »', () => {
+  const windows = path.win32.join('D:\\a\\projet', CLAUDE);
+  assert.ok(finitPar(windows, CLAUDE), windows);
+  assert.ok(finitPar(path.win32.join('D:\\a\\projet', MANIFESTE), MANIFESTE));
+  assert.ok(!finitPar(path.win32.join('D:\\a\\projet', '.claude/settings.local.json'), CLAUDE));
+});
 
 test('installation interrompue sur chaque fichier, puis réglage à la main : l’invariant tient', (t) => {
   const manifestes = [1, 2, 3, 4].map((n) => [MANIFESTE, n, n]); // un seul échec, à chaque écriture du manifeste
