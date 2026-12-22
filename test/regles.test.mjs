@@ -33,12 +33,13 @@ const verifier = (cas, options) => {
   }
 };
 const tous = (niveau, famille, actions, options) => verifier(actions.map((a) => [a, niveau, famille]), options);
-// Windows simulé : seul ce qui lit process.platform à chaque appel le voit. Les modules qui l'ont lu au chargement restent ceux d'ici.
-function sousWindows(action) {
+// Plate-forme simulée : seul ce qui lit process.platform à chaque appel la voit. Les modules qui l'ont lu au chargement restent ceux d'ici.
+function sousPlateforme(plateforme, action) {
   const avant = Object.getOwnPropertyDescriptor(process, 'platform');
-  Object.defineProperty(process, 'platform', { ...avant, value: 'win32' });
+  Object.defineProperty(process, 'platform', { ...avant, value: plateforme });
   try { return action(); } finally { Object.defineProperty(process, 'platform', avant); }
 }
+const sousWindows = (action) => sousPlateforme('win32', action);
 
 const CAS = [
   ['rm src/a.js', 'demander'], ['git clean -fd', 'demander'], ['git reset --hard', 'demander'], ['find . -name "*.js" -delete', 'demander'],
@@ -271,7 +272,7 @@ test('clé d’identité : utilisée par ssh, pas affichée', () => {
 
 test('hôte d’une seule lettre : un disque sous Windows, une autre machine ailleurs ; un nom plus long est toujours une machine', () => {
   const machine = ['scp -i cle.pem src/a.js serveur:/x', 'scp -r dist serveur:/x', 'rsync -a dist/ serveur:/x', 'rsync -a --delete dist/ serveur:/x'];
-  tous('demander', 'deploiement', [...machine, 'scp -r dist h:/x', 'rsync -a --delete dist/ h:/x']);
+  sousPlateforme('linux', () => tous('demander', 'deploiement', [...machine, 'scp -r dist h:/x', 'rsync -a --delete dist/ h:/x']));
   sousWindows(() => {
     tous('demander', 'deploiement', machine);
     tous('autoriser', undefined, ['scp -r dist h:/x', 'scp -i cle.pem src/a.js h:/x']); // copie vers le disque H:
