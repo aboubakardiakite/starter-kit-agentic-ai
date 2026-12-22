@@ -1,0 +1,27 @@
+{
+ "siens": {
+  "package.json": "{\"scripts\":{\"test\":\"jest\"}}",
+  ".env": "CLE=factice\n",
+  "AGENTS.md": "Mes consignes\n",
+  "CLAUDE.md": "Pour Claude\n",
+  "prive/notes.md": "x\n",
+  ".claude/settings.json": "{\n  \"model\": \"x\",\n  \"permissions\": {\n    \"deny\": [\n      \"Read(./perso)\"\n    ]\n  }\n}\n",
+  ".claude/agents/mien.md": "---\nname: mien\n---\nÀ moi\n"
+ },
+ "installes": {
+  ".agentkit/.gitignore": "brouillon/\nscan.json\n",
+  ".agentkit/agents/relecteur.json": "{\n  \"nom\": \"relecteur\",\n  \"description\": \"Relit le code\",\n  \"acces\": \"lecture\",\n  \"instructions\": \"Lis `src/disparu.js`, puis relis.\"\n}\n",
+  ".agentkit/config.json": "{\n  \"version\": 1,\n  \"langue\": \"fr\",\n  \"description\": \"\",\n  \"outils\": [\n    \"claude\",\n    \"copilot\",\n    \"codex\"\n  ],\n  \"commandes\": {\n    \"install\": {\n      \"commande\": \"npm install\",\n      \"source\": \"package.json\",\n      \"dossier\": \".\",\n      \"statut\": \"a_valider\"\n    },\n    \"test\": {\n      \"commande\": \"npm run test\",\n      \"source\": \"package.json\",\n      \"dossier\": \".\",\n      \"statut\": \"valide\"\n    }\n  },\n  \"regles\": [\n    {\n      \"texte\": \"Répondre en français.\",\n      \"origine\": \"utilisateur\",\n      \"statut\": \"valide\"\n    }\n  ],\n  \"interdits\": [\n    \".env\",\n    \"prive\"\n  ]\n}\n",
+  ".agentkit/manifeste.json": "{\n  \"fichiers\": {\n    \".claude/agents/relecteur.md\": \"fa2513b590e7d08d475f56ec6f6091fd4cb663ac1f48cb8f01e685a5b2250352\",\n    \".github/agents/relecteur.agent.md\": \"640f244d84861548fa055eb58e5e915248da49a80601894dba7b3a84c4c2db2e\",\n    \".codex/agents/relecteur.toml\": \"ddccf10c365a81ffde602b2ac3d195f5786aae4a83fc6b4f65b064b111397ef8\"\n  },\n  \"interdits\": [\n    \"Read(./.env)\",\n    \"Edit(./.env)\",\n    \"Read(./prive)\",\n    \"Edit(./prive)\"\n  ]\n}\n",
+  ".claude/agents/mien.md": "---\nname: mien\n---\nÀ moi\n",
+  ".claude/agents/relecteur.md": "---\n# Généré par agentkit : modifier .agentkit/agents/relecteur.json\nname: relecteur\ndescription: \"Relit le code\"\ntools: Read, Grep, Glob\n---\n\nLis `src/disparu.js`, puis relis.\n",
+  ".claude/settings.json": "{\n  \"model\": \"x\",\n  \"permissions\": {\n    \"deny\": [\n      \"Read(./perso)\",\n      \"Read(./.env)\",\n      \"Edit(./.env)\",\n      \"Read(./prive)\",\n      \"Edit(./prive)\"\n    ]\n  }\n}\n",
+  ".codex/agents/relecteur.toml": "# Généré par agentkit : modifier .agentkit/agents/relecteur.json\nname = \"relecteur\"\ndescription = \"Relit le code\"\ndeveloper_instructions = '''\nNe modifie aucun fichier et ne lance aucune commande qui change le projet.\n\nLis `src/disparu.js`, puis relis.\n'''\n",
+  ".env": "CLE=factice\n",
+  ".github/agents/relecteur.agent.md": "---\n# Généré par agentkit : modifier .agentkit/agents/relecteur.json\nname: relecteur\ndescription: \"Relit le code\"\ntools: [\"read\",\"search\"]\n---\n\nLis `src/disparu.js`, puis relis.\n",
+  "AGENTS.md": "Mes consignes\n\n<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->\n# Instructions du projet\n\n## Commandes\n\n- test : `npm run test`\n\n## Règles\n\n- Répondre en français.\n\n## Ne jamais lire ni modifier\n\n- `.env`\n- `prive`\n<!-- agentkit:fin -->\n",
+  "CLAUDE.md": "Pour Claude\n\n<!-- agentkit:debut (section générée, modifier .agentkit/config.json) -->\n# Instructions du projet\n\n## Commandes\n\n- test : `npm run test`\n\n## Règles\n\n- Répondre en français.\n\n## Ne jamais lire ni modifier\n\n- `.env`\n- `prive`\n<!-- agentkit:fin -->\n",
+  "package.json": "{\"scripts\":{\"test\":\"jest\"}}",
+  "prive/notes.md": "x\n"
+ }
+}
