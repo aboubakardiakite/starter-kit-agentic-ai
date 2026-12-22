@@ -2,7 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { init, planifier, verifier } from '../skill/scripts/agentkit.mjs';
 import * as scan from '../skill/scripts/scan.mjs';
@@ -305,4 +307,21 @@ test('base : familles toujours proposées, retirées sans retour, signalées sur
   const infos = init(vieux).infos.join('\n');
   assert.match(infos, /base-modification.*base-suppression|base-suppression.*base-modification/);
   assert.deepEqual(familles(init(vieux).config), ['secrets']);
+});
+
+// --- Machine lente : chaque Node met du temps à démarrer (antivirus, Windows chargé), sans qu'aucun contrôle ne soit en panne ---
+
+test('verifier sur une machine lente : chaque Node démarre lentement, toutes les preuves arrivent sans fausse alerte', { timeout: 90_000 }, async () => {
+  const r = equiper();
+  // Environ 38 processus, autant en parallèle que verifier en lance : ensemble plus de 10 s, chacun bien moins que le délai d'un hook.
+  const largeur = Math.min(8, Math.max(4, os.availableParallelism?.() ?? os.cpus().length));
+  const attente = Math.ceil(11_000 / Math.ceil(38 / largeur));
+  const lent = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'node-lent-')), 'lent.mjs');
+  fs.writeFileSync(lent, `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${attente});\n`);
+  const avant = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${avant ?? ''} --import=${pathToFileURL(lent).href}`.trim();
+  let v; const debut = Date.now();
+  try { v = await verifier(r); } finally { if (avant === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = avant; }
+  assert.deepEqual(v.erreurs, [], `${Date.now() - debut} ms, ${attente} ms par démarrage`);
+  assert.match(v.preuves.join('\n'), /^secrets : bloqué$/m);
 });

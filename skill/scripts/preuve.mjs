@@ -15,8 +15,10 @@ import { lireJson, unix } from './fichiers.mjs';
 // Chemin complet : sous Windows, un taskkill.exe posé dans le projet ne doit pas être lancé à sa place.
 const TASKKILL = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
 const SOURCE_GARDE = fileURLToPath(new URL('./garde/', import.meta.url));
-const ESSAI_MS = 5_000; // par processus
-const TOTAL_MS = 10_000; // pour tous les processus ensemble
+// Chaque essai lance un Node, qui peut mettre plusieurs secondes à démarrer (antivirus, Windows chargé) : un essai a le délai qu'une IA laisse
+// à son hook, au-delà duquel le vrai hook échouerait aussi. Une quarantaine d'essais en tout, une poignée à la fois.
+const ESSAI_MS = 10_000; // par processus
+const TOTAL_MS = 40_000; // pour tous les processus ensemble
 const RANG = { autoriser: 0, demander: 1, bloquer: 2 };
 const REPONSE = { bloquer: 'deny', demander: 'ask' };
 const LIBELLE = { deny: 'bloqué', ask: 'accord demandé', null: 'autorisé' };
@@ -214,8 +216,11 @@ export async function prouver(racine, r, scan, { erreurs, alertes, preuves }) {
       const i = suivant++; const t = taches[i];
       const reste = fin - Date.now();
       if (expirees.has(t.ia) || reste <= 0) { reponses[i] = { saute: true, delai: reste <= 0 }; continue; }
-      reponses[i] = lireReponse(await t.lancer(Math.min(ESSAI_MS, reste)));
-      if (reponses[i].delai) expirees.add(t.ia);
+      const delai = Math.min(ESSAI_MS, reste);
+      reponses[i] = lireReponse(await t.lancer(delai));
+      // Coupé par le délai total, avant le sien : ce n'est pas lui qui n'a pas répondu.
+      if (reponses[i].delai && delai < ESSAI_MS) reponses[i] = { saute: true, delai: true };
+      else if (reponses[i].delai) expirees.add(t.ia);
     }
   }));
 
@@ -226,7 +231,7 @@ export async function prouver(racine, r, scan, { erreurs, alertes, preuves }) {
     const echec = () => { if (t.genre === 'hook') fiable[t.ia] = false; };
     if (rep.saute) {
       echec();
-      if (!dits.has(`saute:${t.ia}`) && !expirees.has(t.ia)) { dits.add(`saute:${t.ia}`); erreurs.push(`${nom(t.ia)} : essais non lancés, délai total dépassé.`); }
+      if (!dits.has(`saute:${t.ia}`) && !expirees.has(t.ia)) { dits.add(`saute:${t.ia}`); erreurs.push(`${nom(t.ia)} : essais non terminés, délai total de ${TOTAL_MS / 1000} s dépassé (machine lente ou surchargée). Relancer verifier.`); }
       return;
     }
     if (rep.panne !== undefined) {
