@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { decider, FAMILLES } from '../skill/scripts/garde/regles.mjs';
 import { estRacineOuMaisonDistante, resoudre, resoudreDistant } from '../skill/scripts/garde/chemins.mjs';
+import { situer } from '../skill/scripts/garde/lanceurs.mjs';
 import { chrono } from './duree.mjs';
 
 const SCRIPTS = {
@@ -14,8 +15,8 @@ const SCRIPTS = {
   n1: 'npm run n2', n2: 'npm run n3', n3: 'npm run n4', n4: 'npm run n5', n5: 'npm run n6', n6: 'npm run n7', n7: 'echo fin',
 };
 const ecrire = (r, f, t) => { fs.mkdirSync(path.dirname(path.join(r, f)), { recursive: true }); fs.writeFileSync(path.join(r, f), t); };
-function projet(fichiers = {}, git = true) {
-  const r = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'garde-')), 'projet');
+function projet(fichiers = {}, git = true, prefixe = 'garde-') {
+  const r = path.join(fs.mkdtempSync(path.join(os.tmpdir(), prefixe)), 'projet');
   fs.mkdirSync(r);
   if (git) spawnSync('git', ['init', '-q', r]);
   for (const [f, t] of Object.entries({ '.gitignore': 'dist/\nnode_modules\ncoverage/\n.env\n', 'package.json': JSON.stringify({ scripts: SCRIPTS }), 'src/a.js': '', ...fichiers })) ecrire(r, f, t);
@@ -373,6 +374,25 @@ test('préambules courants des scripts', () => {
   tous('demander', undefined, ['bash outils/deux.sh', 'cd "$AILLEURS" && npm test', '[ -n "$D" ] || D=/tmp/x; rm -rf "$D"', 'if [ -f x ]; then ls; D=/etc/x; fi; rm -rf "$D"'], { r });
   assert.match(juger('cd "$AILLEURS" && npm test', { r }).raison, /dossier courant/i);
   assert.doesNotMatch(juger('cd "$AILLEURS" && npm test', { r }).raison, /introuvable/);
+});
+
+// Sous Windows, le dossier temporaire a souvent un nom court comme C:\\Users\\RUNNER~1\\AppData\\Local\\Temp : un « ~ » au milieu d'un chemin n'est pas développé.
+test('dossier du script et préambules : chemin du projet avec un « ~ » au milieu', () => {
+  const r = projet({
+    'package.json': JSON.stringify({ scripts: { test: 'jest', c: 'echo', x: 'git push -f' } }),
+    'outils/net.sh': 'cd "$(dirname "$0")/.."\nrm -rf dist\nnpm run c', 'outils/racine.sh': 'ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"; npm test',
+    'outils/mal.sh': 'ROOT="$(cd "$(dirname "$0")/.." && pwd)"\ncd "$ROOT"\nrm -rf ../autre', 'outils/loin.sh': 'cd "$(dirname "${BASH_SOURCE[0]}")/../.." && rm -rf autre',
+  }, true, 'RUNNER~1-');
+  assert.match(r, /~/);
+  tous('autoriser', undefined, ['./outils/net.sh', 'cd outils && bash net.sh', 'bash outils/racine.sh', 'cd outils && ./racine.sh', 'cd "$(git rev-parse --show-toplevel)" && rm -rf dist'], { r });
+  tous('bloquer', undefined, ['bash outils/mal.sh', 'bash outils/loin.sh', 'cd "$(git rev-parse --show-toplevel)" && npm run x'], { r });
+});
+
+test('dossier du script sous Windows simulé : séparateurs « \\ » et lettre de disque', () => {
+  const dossier = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\garde-x\\projet\\outils';
+  assert.equal(sousWindows(() => situer('cd "$(dirname "$0")/.."', dossier, false)), 'cd "C:/Users/RUNNER~1/AppData/Local/Temp/garde-x/projet/outils/.."');
+  // Un « ~ » en tête, ou après « : » dans une affectation, serait développé par le shell : le dossier n'est pas remplacé.
+  for (const d of ['~/x', '/a/b:~c']) assert.equal(situer('cd "$(dirname "$0")"', d, false), 'cd "$(dirname "$0")"', d);
 });
 
 test('commande douteuse : les motifs cherchés et les textes affichés ne comptent pas', () => {

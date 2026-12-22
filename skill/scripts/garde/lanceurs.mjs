@@ -267,7 +267,8 @@ export function lireTexteScript(fichier, shebang) {
 }
 
 // Chemin utilisable tel quel dans une commande, ou null : un espace changerait le découpage.
-const pourTexte = (chemin) => { const c = process.platform === 'win32' ? chemin.replace(/\\/g, '/') : chemin; return /^[\p{L}\p{N}_./@+:-]+$/u.test(c) ? c : null; };
+// Un « ~ » au milieu reste tel quel (C:\Users\RUNNER~1, nom court de Windows) ; en tête ou après « : », le shell le développerait.
+const pourTexte = (chemin) => { const c = process.platform === 'win32' ? chemin.replace(/\\/g, '/') : chemin; return /^[\p{L}\p{N}_./@+:~-]+$/u.test(c) && !/(^|:)~/.test(c) ? c : null; };
 
 const MUET = String.raw`(?:\s*(?:&>|2>|>)\s*(?:\/dev\/null|&1))*`;
 const RACINE_GIT = new RegExp(String.raw`\$\(\s*git\s+rev-parse\s+--show-toplevel${MUET}(?:\s*\|\|\s*pwd)?\s*\)`, 'g');
