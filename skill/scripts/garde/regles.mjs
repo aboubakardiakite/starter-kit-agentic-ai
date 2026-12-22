@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { decouper } from './commandes.mjs';
 import { correspond, correspondTexte } from './motifs.mjs';
-import { developper, dossierRegenerable, dossierSecret, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaison, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre } from './chemins.mjs';
+import { developper, dossierRegenerable, dossierSecret, dossiersDuDepot, entreeReelle, estIgnore, estMotif, estProtege, estRacineOuMaisonDistante, estTemporaire, existe, filtreSecret, filtreTotal, motifSecret, nomSecret, reel, relatif, resoudre, resoudreDistant } from './chemins.mjs';
 import { creerValeurs, definitions, effetsProprietes, motsMavenArgs, nomsTransmis, outilJava, remplacerObjectifs } from './java.mjs';
 import { INTERPRETES, classer, classerCibles, estDistant, lireDocker, lireGit, parmi } from './programmes.mjs';
 import { commandeRsync, consulte, creeDepuisModele, deplaceSesSources, donneUneCle, ecritFichier, fichiersCites, fichiersModifies, lireFind, nomDeCle, variablesAffichees } from './contenus.mjs';
@@ -239,10 +239,10 @@ class Juge {
     const base = contenu ? mot.replace(/(\*+|\.\*)[\\/]?$/, '') || '.' : mot;
     const quoi = `suppression de ${lisible(mot)}`;
     this.depuisChaque(ctx, (dossier) => {
-      const abs = resoudre(base, dossier, ctx.litteral);
+      const abs = ctx.distant ? resoudreDistant(base, dossier) : resoudre(base, dossier, ctx.litteral);
       if (abs === null) { this.signaler('suppression', `${quoi}, dont l’emplacement est inconnu`); return; }
       if (ctx.distant) { // les dossiers d'ici ne disent rien de ceux de là-bas, sauf la racine et le dossier personnel
-        if (!filtre && estRacineOuMaison(abs)) this.signaler('suppression-hors-projet', `${quoi} dans un conteneur ou sur une autre machine`);
+        if (!filtre && estRacineOuMaisonDistante(abs)) this.signaler('suppression-hors-projet', `${quoi} dans un conteneur ou sur une autre machine`);
         this.signaler('suppression', quoi);
         return;
       }

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { decider, FAMILLES } from '../skill/scripts/garde/regles.mjs';
+import { estRacineOuMaisonDistante, resoudre, resoudreDistant } from '../skill/scripts/garde/chemins.mjs';
 import { chrono } from './duree.mjs';
 
 const SCRIPTS = {
@@ -288,6 +289,21 @@ test('dossier courant : le dernier connu décide, les autres font au plus demand
 test('conteneur ou autre machine : suppression demandée, racine et dossier personnel bloqués', () => {
   tous('demander', 'suppression', ['docker exec c rm -rf /app/dist', 'docker exec c rm -rf /tmp/x', 'docker exec c rm -rf dist', 'docker exec c sh -c "cd /app && rm -rf *"', 'ssh h rm -rf /var/www/x', 'ssh h "cd /var/www && rm -rf *"', 'ssh h rm x', 'kubectl exec p -- rm -rf /data/x', 'ssh h rm -rf /home/bob/x']);
   tous('bloquer', 'suppression-hors-projet', ['docker exec c rm -rf /', 'docker exec c sh -c "rm -rf /*"', 'docker exec c sh -c "cd / && rm -rf *"', 'ssh h rm -rf /', "ssh h 'rm -rf ~'", "ssh h 'rm -rf ~/*'", "ssh h 'rm -rf $HOME'", 'ssh h "rm -rf *"', 'ssh h rm -rf .', 'ssh h rm -rf /root', 'ssh h rm -rf /home/bob']);
+});
+
+test('autre machine vue depuis Windows : ses chemins suivent les règles POSIX', () => {
+  // Windows simulé : dossier personnel et dossiers courants d'ici en chemins Windows, comme la machine de la CI.
+  const W = { windows: true, maison: 'C:\\Users\\bob' }; const ici = 'C:\\Users\\bob'; const projetW = 'D:\\a\\projet';
+  const juge = (mot, dossier = ici) => { const abs = resoudreDistant(mot, dossier, W); return [abs, abs !== null && estRacineOuMaisonDistante(abs, W)]; };
+  assert.deepEqual(['/', '/root', '/home/bob', '/home', '/Users/x', '~', '$HOME', '${HOME}', '.', '..', '~alice'].map((m) => [m, juge(m)[1]]).filter(([, r]) => !r), []);
+  assert.deepEqual(['/var/www/x', '/home/bob/x', '/root/x', '/tmp/x', '/c', '/c/Users/bob', 'dist', '~/x'].map((m) => [m, juge(m)[1]]).filter(([, r]) => r), []);
+  assert.deepEqual(juge('/root'), ['/root', true]); // et non C:\root, le disque d'ici
+  assert.deepEqual(juge('/c'), ['/c', false]); // pas la conversion de Git Bash : /c n'est pas un disque là-bas
+  assert.deepEqual(juge('dist', projetW), ['/a/projet/dist', false]);
+  assert.deepEqual(juge('.', 'C:\\var\\www'), ['/var/www', false]); // dossier atteint par « cd /var/www », résolu ici sous Windows
+  assert.deepEqual(juge('$X/a'), [null, false]); assert.deepEqual(juge('a', null), [null, false]);
+  // Hors Windows, rien ne change.
+  for (const m of ['/root', '~', 'dist', '$HOME/x', '/c']) assert.equal(resoudreDistant(m, R, { windows: false }), resoudre(m, R));
 });
 
 test('scripts shell du projet : leur contenu est jugé', () => {

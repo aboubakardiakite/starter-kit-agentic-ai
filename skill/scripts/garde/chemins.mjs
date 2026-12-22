@@ -102,8 +102,29 @@ export function relatif(racine, abs) {
   return r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r) ? null : r.split(path.sep).join('/');
 }
 
-// Racine, dossier personnel (celui-ci ou un nom habituel ailleurs), ou un dossier qui les contient.
-export const estRacineOuMaison = (abs) => relatif(abs, os.homedir()) !== null || /^\/(root|(home|Users)(\/[^/]+)?)$/.test(abs);
+// --- Conteneur ou autre machine ---
+// Ses chemins suivent les règles POSIX, quelle que soit la plateforme d'ici : sous Windows, « /root » n'y est pas « C:\root ».
+// Hors Windows, ce sont les règles d'ici. windows et maison (dossier personnel d'ici) : à remplacer pour les tests.
+
+const MAISONS = /^\/(root|(home|Users)(\/[^/]+)?)$/;
+const versPosix = (c) => barres(c).replace(/^[A-Za-z]:/, '') || '/'; // dossier d'ici, écrit sous Windows
+
+// Chemin absolu là-bas, ou null s'il dépend d'une valeur inconnue. dossier : dossier courant, d'ici (Windows compris), null s'il est inconnu.
+// « ~ » y vaut le dossier personnel d'ici : seuls la racine et le dossier personnel y comptent, et les deux sont reconnus.
+export function resoudreDistant(texte, dossier, { windows = WINDOWS, maison = os.homedir() } = {}) {
+  if (!windows) return resoudre(texte, dossier);
+  const t = texte.replace(/^(~|\$HOME|\$\{HOME\})(?=$|\/)/, () => versPosix(maison)).replace(/^~([\w.-]+)(?=$|\/)/, '/home/$1').replace(/^(\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`)(?=$|\/)/, '.');
+  if (INCONNU.test(t) || t.startsWith('~')) return null;
+  if (dossier === null && !t.startsWith('/')) return null;
+  return path.posix.resolve(versPosix(dossier ?? '/'), t);
+}
+
+// Racine, dossier personnel (celui d'ici ou un nom habituel), ou un dossier qui les contient. abs : rendu par resoudreDistant.
+export function estRacineOuMaisonDistante(abs, { windows = WINDOWS, maison = os.homedir() } = {}) {
+  if (!windows) return relatif(abs, maison) !== null || MAISONS.test(abs);
+  const r = path.posix.relative(abs, versPosix(maison));
+  return !(r === '..' || r.startsWith('../')) || MAISONS.test(abs);
+}
 
 // Strictement dans un dossier temporaire du système. Si le projet y est aussi, ses voisins peuvent être d'autres projets : non.
 export function estTemporaire(racine, abs) {
