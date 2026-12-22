@@ -29,6 +29,7 @@
 - Avec `--global`, le kit est aussi installé là où Copilot le cherche.
 - `--outils` accepte des noms séparés par des espaces : PowerShell peut transformer ainsi une liste sans guillemets, et seule la première IA était installée.
 - Une clé lue avec des options placées n'importe où (`kubectl get -n prod secret db -o yaml`), `~/.kube` copié en entier et `find ~/.aws -exec cat {} +` sont bloqués ; les commandes envoyées par `sshpass` ou `gcloud compute ssh`/`scp` sont jugées comme avec `ssh` et `scp`.
+- Sous Windows : `verifier` n'annonce plus à tort un contrôle qui ne répond pas quand Node démarre lentement ; un script qui commence par `cd "$(dirname "$0")/.."` est jugé comme sous Linux ; une suppression envoyée vers un serveur Linux (`ssh serveur rm -rf /root`) est jugée avec les chemins de ce serveur.
 
 ### À savoir
 
